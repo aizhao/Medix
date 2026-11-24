@@ -5,7 +5,10 @@ from research.medrgag import (
     EvidenceDocument,
     MedRGAGPipeline,
     _extract_relevant_passages,
+    diversify_documents,
+    ensure_external_evidence,
     evidence_from_kb,
+    rerank_documents,
     rrf_fuse,
     select_documents_kads,
     source_balanced_candidates,
@@ -59,6 +62,67 @@ class MedRGAGTests(unittest.TestCase):
         selected = select_documents_kads("高血压治疗", docs, top_k=2)
         self.assertEqual(len(selected), 2)
         self.assertEqual({doc.source_kind for doc in selected}, {"kb", "web"})
+
+    def test_document_diversity_and_external_evidence_protection(self):
+        same_doc_a = EvidenceDocument("kb-1", "a", source_kind="drug_label", metadata={"document_record_id": 1})
+        same_doc_b = EvidenceDocument("kb-2", "b", source_kind="drug_label", metadata={"document_record_id": 1})
+        other_doc = EvidenceDocument("kb-3", "c", source_kind="clinical_guideline", metadata={"document_record_id": 2})
+        diversified = diversify_documents([same_doc_a, same_doc_b, other_doc], top_k=3)
+        self.assertEqual([item.id for item in diversified], ["kb-1", "kb-3"])
+        generated = [EvidenceDocument(str(i), "generated", source_kind="generated") for i in range(5)]
+        protected = ensure_external_evidence(generated, [same_doc_a, other_doc, *generated], top_k=5)
+        self.assertEqual(sum(item.is_external_citation for item in protected), 2)
+
+    def test_explicitly_named_primary_source_beats_related_guideline(self):
+        related = EvidenceDocument(
+            "related",
+            "食盐每日不宜超过5g",
+            title="nhc_hyperlipidemia_diet_guide_2023.pdf",
+            source_kind="clinical_guideline",
+            authority=0.95,
+            retrieval_score=0.98,
+            metadata={"filename": "nhc_hyperlipidemia_diet_guide_2023.pdf"},
+        )
+        requested = EvidenceDocument(
+            "requested",
+            "每日烹调油25g以内，食盐每日不超过5g",
+            title="nhc_diabetes_diet_guide_faq_2023.pdf",
+            source_kind="clinical_guideline",
+            authority=0.95,
+            retrieval_score=0.67,
+            metadata={"filename": "nhc_diabetes_diet_guide_faq_2023.pdf"},
+        )
+        ranked = rerank_documents(
+            "国家卫健委成人糖尿病食养指南问答对每日烹调油和食盐有什么建议？",
+            [related, requested],
+        )
+        self.assertEqual(ranked[0].id, "requested")
+
+    def test_answer_passage_beats_cover_after_multi_query_fusion(self):
+        metadata = {"filename": "nhc_diabetes_diet_guide_faq_2023.pdf", "document_record_id": 6}
+        cover = EvidenceDocument(
+            "cover",
+            "《成人糖尿病食养指南（2023年版）》制定的目的和意义是什么？",
+            title=metadata["filename"],
+            source_kind="clinical_guideline",
+            authority=0.95,
+            retrieval_score=1.0,
+            metadata=metadata,
+        )
+        answer = EvidenceDocument(
+            "answer",
+            "每日烹调油使用量宜控制在25g以内、食盐用量每日不宜超过5g。",
+            title=metadata["filename"],
+            source_kind="clinical_guideline",
+            authority=0.95,
+            retrieval_score=0.34,
+            metadata=metadata,
+        )
+        ranked = rerank_documents(
+            "国家卫健委成人糖尿病食养指南问答对每日烹调油和食盐用量有什么建议？",
+            [cover, answer],
+        )
+        self.assertEqual(ranked[0].id, "answer")
 
     def test_extract_fallback_and_authority_metadata(self):
         extracted = _extract_relevant_passages(

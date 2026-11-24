@@ -136,8 +136,10 @@ class DeepResearchWorkflow:
             or str(item.metadata.get("source_url", "")).lower().startswith(("http://", "https://"))
             for item in agent_evidence
         )
+        disable_web_search = bool((context or {}).get("disable_web_search"))
+        knowledge_corpus_id = str((context or {}).get("knowledge_corpus_id") or "").strip() or None
         source_status = {
-            **({"web": "pending"} if self.use_web_search else {}),
+            **({"web": "disabled" if disable_web_search else "pending"} if self.use_web_search else {}),
             **({source: "pending" for source in self.kb_source_types} if self.use_knowledge_base else {}),
         }
         planned_queries: List[str] = []
@@ -154,7 +156,7 @@ class DeepResearchWorkflow:
             ranked_lists.append(agent_evidence)
             source_status["agent_findings"] = "available"
 
-        run_web = self.use_web_search and self.web_search and not agent_has_web
+        run_web = self.use_web_search and self.web_search and not agent_has_web and not disable_web_search
         run_kb = self.use_knowledge_base and self.knowledge_base and not agent_has_external
         logger.info(
             "Retrieval plan: agent_evidence={}, agent_has_web={}, run_web={}, run_kb={}",
@@ -183,6 +185,7 @@ class DeepResearchWorkflow:
                     self._search_milvus_by_sources(
                         query,
                         top_k_per_source=min(max(1, max_kb_results), self.per_source_quota),
+                        corpus_id=knowledge_corpus_id,
                     )
                 )
 
@@ -343,15 +346,25 @@ class DeepResearchWorkflow:
         self,
         query: str,
         top_k_per_source: int,
+        corpus_id: Optional[str] = None,
     ) -> Dict[str, List[Dict[str, Any]]]:
         """Retrieve an equal quota from every configured KB corpus."""
         try:
             if hasattr(self.knowledge_base, "search_by_sources"):
-                return self.knowledge_base.search_by_sources(
-                    query=query,
-                    source_types=self.kb_source_types,
-                    top_k_per_source=top_k_per_source,
-                )
+                try:
+                    return self.knowledge_base.search_by_sources(
+                        query=query,
+                        source_types=self.kb_source_types,
+                        top_k_per_source=top_k_per_source,
+                        corpus_id=corpus_id,
+                    )
+                except TypeError:
+                    # Compatibility for test doubles and older adapters.
+                    return self.knowledge_base.search_by_sources(
+                        query=query,
+                        source_types=self.kb_source_types,
+                        top_k_per_source=top_k_per_source,
+                    )
             output: Dict[str, List[Dict[str, Any]]] = {}
             for source_type in self.kb_source_types:
                 results = self.knowledge_base.search(

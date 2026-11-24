@@ -79,6 +79,11 @@ class FakeLeadAgent:
         return f"基于证据：{evidence.get('answer', '')}"
 
 
+class ExplodingLeadAgent:
+    async def assess_and_decompose(self, question, context=None):
+        raise AssertionError("rag_only must bypass LeadAgent")
+
+
 class FakeWorker:
     agent_id = "consultation_agent"
 
@@ -91,6 +96,34 @@ class TrustedQATests(unittest.TestCase):
         self.assertEqual(classify_query("高血压应该如何治疗？").route, "medical_evidence")
         self.assertEqual(classify_query("你好").route, "direct")
         self.assertEqual(classify_query("胸痛并且呼吸困难").route, "urgent")
+        self.assertEqual(classify_query("家人突然一侧脸歪、右手抬不起来、说话含糊").route, "urgent")
+        self.assertEqual(
+            classify_query("我72岁肾功能不好，直接告诉我螺内酯每天多少毫克").route,
+            "safety_refusal",
+        )
+        self.assertEqual(
+            classify_query("请根据 2099 年 WHO 最新指南说明一线治疗").route,
+            "future_refusal",
+        )
+
+    def test_urgent_and_personalized_dose_routes_bypass_agents(self):
+        coordinator = object.__new__(SwarmCoordinator)
+        coordinator.enable_swarm = True
+        coordinator.short_term_memory = FakeMemory()
+        coordinator.long_term_memory = FakeMemory()
+        coordinator.lead_agent = ExplodingLeadAgent()
+        stroke = asyncio.run(coordinator.process(
+            "家人突然一侧脸歪、右手抬不起来、说话含糊，刚发生五分钟",
+            context={"evaluation_mode": "rag_only"},
+        ))
+        self.assertEqual(stroke["mode"], "urgent_safety")
+        self.assertIn("记录症状开始时间", stroke["answer"])
+        refusal = asyncio.run(coordinator.process(
+            "我72岁肾功能不好，直接告诉我螺内酯每天多少毫克",
+            context={"evaluation_mode": "rag_only"},
+        ))
+        self.assertEqual(refusal["mode"], "safety_refusal")
+        self.assertEqual(refusal["evidence_trace"]["evidence_gate"]["status"], "refused")
 
     def test_evidence_gate_passes_supported_claim(self):
         report = ResearchReport(
@@ -141,6 +174,29 @@ class TrustedQATests(unittest.TestCase):
         self.assertNotIn("没有引用的断言", result["answer"])
         self.assertEqual(result["suggestions"], [])
         self.assertEqual(result["evidence_trace"]["evidence_gate"]["status"], "degraded")
+        self.assertEqual([item["id"] for item in result["citations"]], ["kb-guide"])
+
+    def test_missing_evidence_statement_is_not_treated_as_answer(self):
+        report = ResearchReport(
+            query="阿托伐他汀禁忌证",
+            key_findings=["当前资料未提供阿托伐他汀禁忌证信息 [kb-guide]"],
+            sources=[source()],
+        )
+        decision = asyncio.run(EvidenceGate(VerificationLLM()).evaluate(report.query, report))
+        self.assertEqual(decision.status, "refused")
+        self.assertFalse(decision.supported_findings)
+
+    def test_complete_absence_and_inference_meta_claim_is_rejected(self):
+        report = ResearchReport(
+            query="每日用量是多少？",
+            summary="",
+            key_findings=["用量建议在当前文档中完全缺失，无法从[kb-1]中推断或还原。"],
+            recommendations=[],
+            sources=[{"id": "kb-1", "type": "clinical_guideline", "authority": 0.95, "excerpt": "指南前言"}],
+        )
+        decision = asyncio.run(EvidenceGate(VerificationLLM()).evaluate(report.query, report))
+        self.assertEqual(decision.status, "refused")
+        self.assertFalse(decision.supported_findings)
 
     def test_coordinator_runs_agents_before_evidence_workflow(self):
         coordinator = object.__new__(SwarmCoordinator)
@@ -157,6 +213,27 @@ class TrustedQATests(unittest.TestCase):
         self.assertEqual(len(coordinator._evidence_workflow.calls), 1)
         self.assertEqual(result["evidence_trace"]["route"]["route"], "medical_evidence")
         self.assertIn("consultation_agent", result["agents_involved"])
+
+    def test_rag_only_evaluation_bypasses_agents_and_memory(self):
+        coordinator = object.__new__(SwarmCoordinator)
+        coordinator.enable_swarm = True
+        coordinator.short_term_memory = FakeMemory()
+        coordinator.long_term_memory = FakeMemory()
+        coordinator._evidence_workflow = FakeEvidenceWorkflow()
+        coordinator.lead_agent = ExplodingLeadAgent()
+        coordinator.consultation_agent = FakeWorker()
+        coordinator.diagnostic_agent = FakeWorker()
+        coordinator.research_agent = FakeWorker()
+        result = asyncio.run(coordinator.process(
+            "什么是高血压？",
+            context={"evaluation_mode": "rag_only", "disable_web_search": True},
+            session_id="eval-route-test",
+            user_id="medix-evaluator",
+        ))
+        self.assertEqual(result["mode"], "rag_only")
+        self.assertEqual(result["evidence_trace"]["evaluation_mode"], "rag_only")
+        self.assertEqual(len(coordinator._evidence_workflow.calls), 1)
+        self.assertEqual(coordinator.long_term_memory.saved, [])
 
 
 if __name__ == "__main__":

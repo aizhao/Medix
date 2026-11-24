@@ -22,7 +22,12 @@ from .events import Event, EventType
 from agents import ConsultationAgent, DiagnosticAgent, ResearchAgent
 from memory import SessionSummaryManager, SessionSummary, SQLiteShortTermMemory, LongTermMemory
 from backend.storage import SQLiteStore
-from research.query_router import classify_query, urgent_response
+from research.query_router import (
+    classify_query,
+    urgent_response,
+    safety_refusal_response,
+    future_refusal_response,
+)
 
 
 class SwarmCoordinator:
@@ -103,10 +108,11 @@ class SwarmCoordinator:
         context: Optional[Dict[str, Any]],
         route: Any,
         agent_findings: Optional[List[Dict[str, Any]]] = None,
+        force: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Run MedRGAG as a stage in the unified graph, not as a top-level route."""
         route_data = route.to_dict() if hasattr(route, "to_dict") else dict(route or {})
-        if route_data.get("route") != "medical_evidence":
+        if not force and route_data.get("route") != "medical_evidence":
             return None
         try:
             workflow = self._get_evidence_workflow()
@@ -217,57 +223,96 @@ class SwarmCoordinator:
         if session_id is None:
             session_id = f"{start_time.strftime('%Y%m%d-%H%M%S')}-{str(uuid.uuid4())[:8]}"
 
-        if hasattr(self.short_term_memory, "begin_turn"):
-            self.short_term_memory.begin_turn(session_id, question)
+        # rag_only evaluation exercises retrieval + KGCC/KADS + evidence gate
+        # without LeadAgent decomposition, Worker tool loops or memory writes.
+        is_rag_only = str((context or {}).get("evaluation_mode") or "") == "rag_only"
 
-        logger.info(f"Processing question (session={session_id}): {question[:50]}...")
+        if is_rag_only:
+            enhanced_context = dict(context or {})
+            logger.info(f"Processing rag_only evaluation (session={session_id}): {question[:50]}...")
+        else:
+            if hasattr(self.short_term_memory, "begin_turn"):
+                self.short_term_memory.begin_turn(session_id, question)
 
-        # ===== 统一的记忆检索（所有模式都使用）=====
-        # 1. 检索短期记忆（当前会话历史）
-        recent_history = self.short_term_memory.get_recent_messages(
-            session_id=session_id,
-            limit=10  # 最近5轮对话（10条消息）
-        )
+            logger.info(f"Processing question (session={session_id}): {question[:50]}...")
 
-        # 2. 检索长期记忆（相似历史会话）
-        similar_memories = self.long_term_memory.search_similar_sessions(
-            query=question,
-            limit=3,
-            user_id=user_id,
-        )
+            # ===== 统一的记忆检索（所有模式都使用）=====
+            # 1. 检索短期记忆（当前会话历史）
+            recent_history = self.short_term_memory.get_recent_messages(
+                session_id=session_id,
+                limit=10  # 最近5轮对话（10条消息）
+            )
 
-        # 3. 构建增强上下文
-        enhanced_context = dict(context or {})
+            # 2. 检索长期记忆（相似历史会话）
+            similar_memories = self.long_term_memory.search_similar_sessions(
+                query=question,
+                limit=3,
+                user_id=user_id,
+            )
 
-        # 添加短期记忆
-        if recent_history:
-            enhanced_context["recent_history"] = [
-                {"role": msg.get("role", ""), "content": msg.get("content", "")}
-                for msg in recent_history
-            ]
-            logger.info(f"Loaded {len(recent_history)} recent messages from short-term memory")
+            # 3. 构建增强上下文
+            enhanced_context = dict(context or {})
 
-        # 添加长期记忆
-        if similar_memories:
-            enhanced_context["historical_cases"] = [
-                {
-                    "summary": mem["content"],
-                    "score": mem["score"]
-                }
-                for mem in similar_memories
-            ]
-            logger.info(f"Found {len(similar_memories)} similar historical cases from long-term memory")
+            # 添加短期记忆
+            if recent_history:
+                enhanced_context["recent_history"] = [
+                    {"role": msg.get("role", ""), "content": msg.get("content", "")}
+                    for msg in recent_history
+                ]
+                logger.info(f"Loaded {len(recent_history)} recent messages from short-term memory")
+
+            # 添加长期记忆
+            if similar_memories:
+                enhanced_context["historical_cases"] = [
+                    {
+                        "summary": mem["content"],
+                        "score": mem["score"]
+                    }
+                    for mem in similar_memories
+                ]
+                logger.info(f"Found {len(similar_memories)} similar historical cases from long-term memory")
 
         # Evidence routing is deterministic: factual medical requests cannot
         # skip retrieval merely because an Agent chose not to call a tool.
         query_route = classify_query(question, enhanced_context)
         logger.info(f"Deterministic route: {query_route.route} ({query_route.reason})")
-        if query_route.route == "urgent":
-            result = urgent_response(question)
+
+        refusal_factory = {
+            "urgent": urgent_response,
+            "safety_refusal": safety_refusal_response,
+            "future_refusal": future_refusal_response,
+        }.get(query_route.route)
+        if refusal_factory is not None:
+            result = refusal_factory(question)
             result["session_id"] = session_id
             result["route_reason"] = query_route.reason
-            self._save_long_term_result(session_id, question, result, "urgent_safety", start_time, user_id)
+            if is_rag_only:
+                result.setdefault("evidence_trace", {})["evaluation_mode"] = "rag_only"
+            else:
+                self._save_long_term_result(
+                    session_id, question, result,
+                    str(result.get("mode") or query_route.route),
+                    start_time, user_id,
+                )
             return result
+
+        if is_rag_only:
+            evidence_result = await self._run_evidence_stage(
+                question=question,
+                context=enhanced_context,
+                route=query_route,
+                force=True,
+            ) or {
+                "answer": "当前问题不需要证据检索。",
+                "citations": [],
+                "evidence_trace": {},
+                "warnings": [],
+                "agents_involved": [],
+            }
+            evidence_result["mode"] = "rag_only"
+            evidence_result["session_id"] = session_id
+            evidence_result.setdefault("evidence_trace", {})["evaluation_mode"] = "rag_only"
+            return evidence_result
 
         # Routing now selects a policy, not a separate execution graph.  All
         # non-urgent requests continue through LeadAgent and the Worker pool;

@@ -64,6 +64,21 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/v1/knowledge/documents/{document['id']}/file").status_code, 200)
         Path(document["path"]).unlink(missing_ok=True)
 
+    def test_upload_rejects_oversized_file(self):
+        import os
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"MEDIX_MAX_UPLOAD_MB": "1"}):
+            response = self.client.post(
+                "/api/v1/knowledge/upload",
+                files={"file": ("big.txt", b"x" * (1024 * 1024 + 1), "text/plain")},
+            )
+        self.assertEqual(response.status_code, 413)
+
+    def test_cors_denies_unlisted_origin_by_default(self):
+        response = self.client.get("/api/v1/health", headers={"Origin": "https://evil.example"})
+        self.assertNotIn("access-control-allow-origin", response.headers)
+
     def test_answer_artifacts_persist_with_session(self):
         class EvidenceCoordinator:
             async def process(self, question, context=None, session_id=None, enable_swarm=None, user_id="anonymous"):

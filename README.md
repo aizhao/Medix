@@ -23,7 +23,7 @@ MediX 是一个 Python、FastAPI 与 Vue 3 构建的医学 AI 应用。它将急
 - 生成背景只能参与推理，不能成为对外引用。
 - 关键结论必须携带真实来源 ID，并通过原文支持性核验；证据不足时拒答。
 
-当前版本定位为单机 Alpha：核心前后端、知识库生命周期和可信问答链路已经实现；认证、多租户、分布式任务队列及固定问答评分集仍在 Roadmap 中。
+当前版本定位为单机 Alpha：核心前后端、知识库生命周期、可信问答链路和首版固定问答评测已实现；认证、多租户、分布式任务队列及大规模人工复核评测集仍在 Roadmap 中。
 
 它主要面向需要搭建医学 RAG 原型的 AI 工程师、希望管理私有医学资料的研究人员，以及关注答案来源与拒答能力的技术评审。项目的目标不是替代临床决策，而是提供一个能观察检索、生成、核验和失败状态的工程基线。
 
@@ -445,8 +445,10 @@ python scripts/build_minibench_corpus.py --register
 python scripts/build_minibench_corpus.py --verify-only
 ```
 
+MiniBench 现配套 `medix_qa_bench_v0.1`：16 条人工核验种子题覆盖 FDA、NHC、WHO 的可回答问题、证据不足拒答和急症分流。评测 runner 可冻结 API 原始响应，并输出 reranker Recall@K/MRR/nDCG、KADS 最终证据 Recall@K、引用有效性、金标准来源精确率/召回率、动作准确率和拒答 precision/recall/F1。可选 DeepEval 4.3.1 进一步评估 Answer Relevancy、Faithfulness 与 Contextual Precision/Recall/Relevancy。
+
 > [!NOTE]
-> MiniBench 当前解决的是“小而可复现的评测语料”问题，还没有自带固定问题、金标准 chunk 和自动指标报告。Recall@K、MRR、引用正确率、忠实度与拒答准确率的评测 runner 仍在 Roadmap 中；README 不把单元测试或语料校验等同于模型效果评测。
+> 16 条种子题用于跑通和回归验证，不足以支持统计性或临床性能声明；正式比较模型前应扩展到至少 100–200 条双人复核样本。项目不会用单元测试通过率冒充医学回答质量。
 
 更多说明见 [evals/README.md](evals/README.md)。部分 NHC 文档页面未声明通用开放内容许可，请仅在本地使用，除非已另行确认再分发权限。
 
@@ -464,6 +466,7 @@ python scripts/build_minibench_corpus.py --verify-only
 | 长期记忆 | Mem0，可选 | 跨会话相似记忆 | 未配置时可安全关闭 |
 | 文档解析 | PyMuPDF、pdfplumber、python-docx、openpyxl | 文本、标题和表格提取 | 覆盖常用办公格式 |
 | 网络检索 | DDGS、httpx、BeautifulSoup | 医学网页搜索与正文抓取 | 失败时可降级到本地知识库 |
+| 评测 | 自研确定性指标、DeepEval（隔离环境） | 检索、生成、引用、拒答评测 | 可复算并区分检索与证据选择失败 |
 | 交付 | Docker、Docker Compose | 前后端一体化运行 | 统一 Python/Node/模型缓存环境 |
 
 ## 项目结构
@@ -475,7 +478,7 @@ medix-agent-swarm/
 ├── backend/                   # FastAPI、Pydantic Schema、SQLiteStore
 ├── constraints/               # Agent 与 Swarm 运行约束
 ├── core/                      # LLMClient、AgentLoop、SkillRegistry
-├── evals/                     # MiniBench 说明与未来评测工作区
+├── evals/                     # 固定问答集、确定性指标、DeepEval 适配与报告 runner
 ├── frontend/                  # Vue 3 产品化工作台
 ├── knowledge/
 │   ├── parser/                # PDF、Word、Excel、Text 解析器
@@ -501,13 +504,15 @@ medix-agent-swarm/
 | 配置项 | 必需 | 默认值 | 说明 |
 |---|---|---|---|
 | `MEDIX_LLM_API_KEY` | 问答必需 | 空 | OpenAI 兼容接口密钥 |
-| `MEDIX_LLM_BASE_URL` | 否 | 项目默认兼容端点 | 建议在 `.env` 中显式配置 |
-| `MEDIX_LLM_MODEL` | 否 | `qwen3.8-max` | 模型名，需支持项目调用方式 |
+| `MEDIX_LLM_BASE_URL` | 否 | `https://api.openai.com/v1` | OpenAI 兼容端点；生产请显式配置 |
+| `MEDIX_LLM_MODEL` | 否 | `gpt-4o-mini` | 模型名，需支持项目调用方式 |
 | `MEDIX_LLM_TEMPERATURE` | 否 | `0.7` | 普通生成温度；核验阶段代码内使用低温 |
 | `MEDIX_LLM_MAX_TOKENS` | 否 | `8192` | 单次模型输出上限 |
 | `MEM0_API_KEY` | 否 | 空 | 未设置时关闭跨会话语义记忆 |
 | `MEDIX_DB_PATH` | 否 | `data/medix.db` | SQLite 文件路径 |
 | `MEDIX_REDIS_URL` | 否 | `redis://localhost:6379/0` | 预留 Redis 地址；当前主 API 尚未读取该变量 |
+| `MEDIX_CORS_ORIGINS` | 否 | 空（仅同源） | 逗号分隔的允许跨域来源；留空不启用 CORS |
+| `MEDIX_MAX_UPLOAD_MB` | 否 | `50` | 单文件上传大小上限（MB），超限返回 413 |
 | `MEDIX_MILVUS_DB_PATH` | 否 | `knowledge/data/milvus_lite.db` | Milvus Lite 数据路径 |
 | `MEDIX_EMBEDDING_MODEL` | 否 | `BAAI/bge-small-zh-v1.5` | Embedding 模型 |
 | `MEDIX_EMBEDDING_BATCH_SIZE` | 否 | `16` | Embedding 批大小，内存不足时调低 |
@@ -545,6 +550,13 @@ python -m unittest discover -s tests -v
 - RRF、来源平衡、KGCC、KADS 和生成内容不可引用约束。
 - 医学问题强制检索、高风险权威来源要求和证据不足拒答。
 - MiniBench 来源元数据、许可校验、内容哈希和去重。
+- 固定问答 Schema、语料引用、Recall@K/MRR/nDCG、引用和拒答混淆矩阵。
+
+评测集校验与完整运行方式见 [evals/README.md](evals/README.md)。无需模型调用即可先校验 16 条 goldens：
+
+```bash
+python -m evals.run validate
+```
 
 如果日志出现 `DNSError: error resolving DNS`，先检查 Docker 容器内的域名解析：
 
@@ -587,8 +599,8 @@ npm run build
 尚未实现，生产使用前必须补齐：
 
 - 登录认证、RBAC、多租户强隔离和管理员审计日志。
-- 上传大小限制、内容安全扫描、速率限制和 API 配额。
-- 当前 CORS 允许全部来源，适合开发环境，不适合直接暴露公网。
+- 内容安全扫描、速率限制和 API 配额（上传大小上限已由 `MEDIX_MAX_UPLOAD_MB` 支持）。
+- 跨域访问默认关闭；确需跨域时通过 `MEDIX_CORS_ORIGINS` 显式 allowlist。
 - SQLite 中的 `user_id` 是调用方提供的逻辑边界，不是经过认证的身份。
 - Web 抓取需要进一步加强 SSRF、DNS 重绑定与出站网络策略。
 - 数据加密、备份恢复、隐私脱敏和医疗合规评审。
@@ -613,7 +625,8 @@ npm run build
 - [x] 多格式上传、解析切片、预览、向量化、重试与删除
 - [x] 45 文档 MiniBench 冻结语料构建与哈希验证
 - [ ] LLM 原生 token streaming 和可取消的后端推理任务
-- [ ] 固定医学问答集与 Recall@K、MRR、引用正确率、忠实度、拒答准确率报告
+- [x] 16 条固定医学问答种子集、确定性检索/引用/拒答指标与 DeepEval 语义报告
+- [ ] 扩充至 100–200 条双人复核 goldens，并建立版本间回归阈值
 - [ ] 认证、RBAC、多租户、审计、限流和上传安全扫描
 - [ ] 持久任务队列、对象存储、共享 SQL 数据库与独立 Milvus
 - [ ] 文档 OCR、版面模型、表格质量评分和人工 chunk 审核
@@ -666,7 +679,7 @@ Milvus Lite 的单个数据库文件不适合多个并发写入者。项目使�
 
 ### MiniBench 是否已经给出 RAG 分数？
 
-没有。它目前提供小型、可冻结、可校验的权威语料，尚未提供完整金标准问题集和评分 runner。项目不会用单元测试通过率冒充检索或医学回答质量。
+代码已提供可运行的评分体系，但仓库不提交某次模型调用的“预制高分”。先启动 API、确认语料已向量化，再按 [评测说明](evals/README.md)采集原始响应和生成报告。16 条 v0.1 种子题只适合工程回归，不能视为临床验证结果。
 
 ## License
 

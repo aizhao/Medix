@@ -23,6 +23,9 @@ services:
       MEDIX_CHUNK_OVERLAP_TOKENS: ${MEDIX_CHUNK_OVERLAP_TOKENS:-48}
       MEDIX_KB_SOURCE_TYPES: ${MEDIX_KB_SOURCE_TYPES:-clinical_guideline,drug_label,textbook,research,standard,document,unclassified}
       MEDIX_RETRIEVAL_PER_SOURCE: ${MEDIX_RETRIEVAL_PER_SOURCE:-3}
+      MEDIX_METADATA_CANDIDATE_LIMIT: ${MEDIX_METADATA_CANDIDATE_LIMIT:-256}
+      MEDIX_CORS_ORIGINS: ${MEDIX_CORS_ORIGINS:-}
+      MEDIX_MAX_UPLOAD_MB: ${MEDIX_MAX_UPLOAD_MB:-50}
       MEDIX_WORKER_TIMEOUT: ${MEDIX_WORKER_TIMEOUT:-180}
       MEDIX_MEDRGAG_TIMEOUT: ${MEDIX_MEDRGAG_TIMEOUT:-120}
       MEDIX_WEB_SEARCH_TIMEOUT: ${MEDIX_WEB_SEARCH_TIMEOUT:-8}
@@ -31,15 +34,18 @@ services:
       HF_HUB_DOWNLOAD_TIMEOUT: ${HF_HUB_DOWNLOAD_TIMEOUT:-120}
       HF_HUB_ETAG_TIMEOUT: ${HF_HUB_ETAG_TIMEOUT:-120}
       MEDIX_LLM_API_KEY: ${MEDIX_LLM_API_KEY:-}
-      MEDIX_LLM_BASE_URL: ${MEDIX_LLM_BASE_URL:-https://llm-2puaenj268eae9bv.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
-      MEDIX_LLM_MODEL: ${MEDIX_LLM_MODEL:-qwen3.8-max}
+      MEDIX_LLM_BASE_URL: ${MEDIX_LLM_BASE_URL:-https://api.openai.com/v1}
+      MEDIX_LLM_MODEL: ${MEDIX_LLM_MODEL:-gpt-4o-mini}
       MEDIX_LLM_TEMPERATURE: ${MEDIX_LLM_TEMPERATURE:-0.7}
       MEDIX_LLM_MAX_TOKENS: ${MEDIX_LLM_MAX_TOKENS:-8192}
       MEM0_API_KEY: ${MEM0_API_KEY:-}
-      # 如果云主机必须经由代理访问外网，在 .env 中配置即可；为空时不注入代理。
-      HTTP_PROXY: ${HTTP_PROXY:-}
-      HTTPS_PROXY: ${HTTPS_PROXY:-}
-      ALL_PROXY: ${ALL_PROXY:-}
+      # 不继承宿主机的 127.0.0.1 代理：容器内的 loopback 指向容器
+      # 自身。确需代理时显式设置 MEDIX_CONTAINER_*_PROXY，并使用容器
+      # 可访问的地址（Docker Desktop 通常为 host.docker.internal）。
+      HTTP_PROXY: ${MEDIX_CONTAINER_HTTP_PROXY:-}
+      HTTPS_PROXY: ${MEDIX_CONTAINER_HTTPS_PROXY:-}
+      ALL_PROXY: ${MEDIX_CONTAINER_ALL_PROXY:-}
+      NO_PROXY: ${MEDIX_CONTAINER_NO_PROXY:-127.0.0.1,localhost,redis}
     volumes:
       - medix_data:/app/data
       - medix_milvus:/app/knowledge/data

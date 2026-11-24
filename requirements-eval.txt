@@ -1,0 +1,4 @@
+# Install into .venv-eval, not the application environment: DeepEval 4.3.1
+# requires newer pydantic/posthog versions than the production stack.
+deepeval==4.3.1
+httpx>=0.24.0,<1.0.0

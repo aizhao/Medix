@@ -62,6 +62,23 @@ class ChunkingSafetyTests(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         self.assertTrue(all(counter.count(chunk) <= policy.max_tokens for chunk in chunks))
 
+    def test_hard_split_never_decodes_away_medical_terms(self):
+        class LossyTokenizer:
+            def encode(self, text, **kwargs):
+                return list(text)
+
+            def decode(self, ids, **kwargs):
+                return "[UNK]"
+
+        text = "Metformin diarrhea nausea flatulence indigestion abdominal discomfort " * 4
+        tokenizer = LossyTokenizer()
+        policy = ChunkPolicy(max_tokens=40, overlap_tokens=4, min_tokens=8)
+        chunks = split_text(text, policy=policy, tokenizer=tokenizer)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(chunk in text for chunk in chunks))
+        self.assertNotIn("[UNK]", " ".join(chunks))
+        self.assertIn("Metformin", chunks[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -64,37 +64,47 @@ class TokenCounter:
 
 
 def _hard_split_text(text: str, counter: TokenCounter, policy: ChunkPolicy) -> List[str]:
-    """Split by token ids and verify decoded pieces against the real tokenizer.
+    """Split at original character boundaries without tokenizer round-trips.
 
-    ``decode(encode(text))`` is not token-count preserving for malformed PDF
-    text such as ``(cid:83)`` sequences.  A nominal 384-id window can become
-    386 tokens after decoding, so every window is shrunk until re-encoding is
-    demonstrably safe for the embedding model.
+    Decoding token IDs is lossy for unknown English medical terms in some
+    multilingual tokenizers: ``encode -> decode`` can silently erase drug and
+    adverse-event names. Binary-searching source substrings keeps the original
+    evidence byte-for-byte while still enforcing the model token limit.
     """
-    ids = counter.encode(text)
-    if len(ids) <= policy.max_tokens:
+    if counter.count(text) <= policy.max_tokens:
         return [text.strip()] if text.strip() else []
 
     pieces: List[str] = []
     start = 0
-    while start < len(ids):
-        end = min(len(ids), start + policy.max_tokens)
-        while end > start:
-            piece_ids = ids[start:end]
-            if counter.tokenizer is not None:
-                piece = counter.tokenizer.decode(piece_ids, skip_special_tokens=True).strip()
+    text_length = len(text)
+    while start < text_length:
+        low, high = start + 1, text_length
+        end = start
+        while low <= high:
+            middle = (low + high) // 2
+            if counter.count(text[start:middle]) <= policy.max_tokens:
+                end = middle
+                low = middle + 1
             else:
-                piece = "".join(piece_ids).strip()
-            if piece and counter.count(piece) <= policy.max_tokens:
-                break
-            end -= 1
+                high = middle - 1
         if end <= start:
             raise ValueError("tokenizer 无法生成模型长度范围内的切片")
+        piece = text[start:end].strip()
+        if not piece:
+            start = end
+            continue
         pieces.append(piece)
-        if end >= len(ids):
+        if end >= text_length:
             break
-        overlap = min(policy.overlap_tokens, max(0, end - start - 1))
-        start = end - overlap
+        # Walk backwards over the original source to retain a bounded overlap.
+        # Always advance at least one character even for unusual tokenizers.
+        overlap_start = end
+        while overlap_start > start + 1:
+            candidate = overlap_start - 1
+            if counter.count(text[candidate:end]) > policy.overlap_tokens:
+                break
+            overlap_start = candidate
+        start = max(start + 1, overlap_start)
     return pieces
 
 

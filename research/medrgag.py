@@ -67,7 +67,10 @@ class EvidenceDocument:
             data["url"] = self.url_or_path
         if self.heading_path:
             data["heading_path"] = self.heading_path
-        data["excerpt"] = self.text[:600]
+        # Evidence gates and citation previews must see the complete bounded
+        # chunk. A 600-character prefix hid decisive label language located at
+        # the end of otherwise valid 384-token chunks.
+        data["excerpt"] = self.text[:1600]
         # Preserve the join keys needed by the citation detail endpoint.
         for key in ("document_record_id", "chunk_id", "page", "filename", "source", "source_url", "publisher", "license", "external_id", "corpus_id", "language", "published_at", "version", "content_fetched", "domain"):
             if key in self.metadata:
@@ -116,6 +119,9 @@ class MedRGAGTrace:
     balanced_count: int = 0
     balanced_source_counts: Dict[str, int] = field(default_factory=dict)
     reranked_ids: List[str] = field(default_factory=list)
+    # Ordered, provenance-preserving reranker output for component evaluation.
+    # The public representation contains a bounded excerpt, not full documents.
+    reranked_sources: List[Dict[str, Any]] = field(default_factory=list)
     summary_count: int = 0
     useful_summary_count: int = 0
     summaries: List[Dict[str, Any]] = field(default_factory=list)
@@ -173,6 +179,29 @@ def _overlap(left: str, right: str) -> float:
     return len(a & b) / math.sqrt(len(a) * len(b))
 
 
+def _expanded_medical_query(question: str) -> str:
+    """Reuse the retrieval bilingual expansion in downstream ranking/fallbacks."""
+    try:
+        from knowledge.milvus_kb import expand_medical_query
+
+        return expand_medical_query(question)
+    except Exception:
+        return question
+
+
+def _matches_explicit_focus(question: str, doc: EvidenceDocument) -> bool:
+    """Match a retrieved passage to a guide/drug explicitly named by user."""
+    try:
+        from knowledge.milvus_kb import metadata_matches_explicit_focus
+
+        metadata = dict(doc.metadata)
+        metadata.setdefault("title", doc.title)
+        metadata.setdefault("source_url", doc.url_or_path)
+        return metadata_matches_explicit_focus(question, metadata)
+    except Exception:
+        return False
+
+
 def _extract_relevant_passages(question: str, text: str, max_chars: int = 1000) -> str:
     """Conservative extractive fallback for false-negative LLM summaries."""
     segments = [
@@ -180,7 +209,8 @@ def _extract_relevant_passages(question: str, text: str, max_chars: int = 1000) 
         for item in re.split(r"(?<=[。！？!?；;])|\n+", text)
         if item.strip()
     ]
-    scored = [(_overlap(question, item), index, item) for index, item in enumerate(segments)]
+    expanded_question = _expanded_medical_query(question)
+    scored = [(_overlap(expanded_question, item), index, item) for index, item in enumerate(segments)]
     useful = [(score, index, item) for score, index, item in scored if score >= 0.06]
     if not useful:
         return ""
@@ -328,12 +358,84 @@ def source_balanced_candidates(
 def rerank_documents(question: str, documents: Sequence[EvidenceDocument]) -> List[EvidenceDocument]:
     """Dependency-free first-stage reranker; replaceable with a cross-encoder."""
     reranked: List[EvidenceDocument] = []
+    expanded_question = _expanded_medical_query(question)
     for doc in documents:
-        lexical = _overlap(question, f"{doc.title}\n{doc.text}")
+        lexical = _overlap(expanded_question, f"{doc.title}\n{doc.text}")
         dense = _normalize_similarity(doc.retrieval_score)
-        score = 0.50 * dense + 0.30 * lexical + 0.20 * _clamp(doc.authority)
+        focused = _matches_explicit_focus(question, doc)
+        focus_bonus = 0.35 if focused else 0.0
+        try:
+            from knowledge.milvus_kb import medical_query_intent_overlap
+
+            intent = medical_query_intent_overlap(question, doc.text)
+        except Exception:
+            intent = lexical
+        score = (
+            (0.10 if focused else 0.30) * dense
+            + 0.20 * lexical
+            + 0.20 * _clamp(doc.authority)
+            + (0.65 if focused else 0.45) * intent
+            + focus_bonus
+        )
         reranked.append(replace(doc, rerank_score=score))
     return sorted(reranked, key=lambda d: d.rerank_score or 0.0, reverse=True)
+
+
+def _document_identity(doc: EvidenceDocument) -> str:
+    return str(
+        doc.metadata.get("document_record_id")
+        or doc.metadata.get("external_id")
+        or doc.metadata.get("filename")
+        or doc.url_or_path
+        or doc.id
+    )
+
+
+def diversify_documents(
+    documents: Sequence[EvidenceDocument], top_k: int, max_per_document: int = 1
+) -> List[EvidenceDocument]:
+    """Keep chunk-level ranking useful without letting one file fill Top-K."""
+    counts: Dict[str, int] = {}
+    output: List[EvidenceDocument] = []
+    for doc in documents:
+        identity = _document_identity(doc)
+        if counts.get(identity, 0) >= max(1, max_per_document):
+            continue
+        counts[identity] = counts.get(identity, 0) + 1
+        output.append(doc)
+        if len(output) >= max(1, top_k):
+            break
+    return output
+
+
+def ensure_external_evidence(
+    selected: Sequence[EvidenceDocument],
+    candidates: Sequence[EvidenceDocument],
+    top_k: int,
+    minimum_external: int = 2,
+) -> List[EvidenceDocument]:
+    """Prevent generated KGCC context from crowding out all real evidence."""
+    result = list(selected)
+    external_count = sum(doc.is_external_citation for doc in result)
+    if external_count >= minimum_external:
+        return result[:top_k]
+    selected_ids = {doc.id for doc in result}
+    for candidate in candidates:
+        if not candidate.is_external_citation or candidate.id in selected_ids:
+            continue
+        # Put citable evidence before generated background. If the list is
+        # full, remove generated context first and preserve KADS's real picks.
+        if len(result) >= top_k:
+            generated_index = next((i for i in range(len(result) - 1, -1, -1) if result[i].is_generated), None)
+            if generated_index is None:
+                break
+            result.pop(generated_index)
+        result.insert(external_count, candidate)
+        selected_ids.add(candidate.id)
+        external_count += 1
+        if external_count >= minimum_external:
+            break
+    return result[:top_k]
 
 
 def select_documents_kads(
@@ -342,7 +444,7 @@ def select_documents_kads(
     """Coverage-aware KADS fallback used when the LLM selector is unavailable."""
     remaining = [d for d in documents if d.status != "rejected" and d.text.strip()]
     selected: List[EvidenceDocument] = []
-    question_terms = _terms(question)
+    question_terms = _terms(_expanded_medical_query(question))
     covered: set[str] = set()
 
     while remaining and len(selected) < top_k:
@@ -402,8 +504,13 @@ class MedRGAGPipeline:
         balanced = source_balanced_candidates(retrieved, max_total=self.candidate_limit)
         trace.balanced_count = len(balanced)
         trace.balanced_source_counts = _source_counts(balanced)
-        reranked = rerank_documents(question, balanced)[: self.top_k]
+        reranked = diversify_documents(
+            rerank_documents(question, balanced),
+            top_k=self.top_k,
+            max_per_document=1,
+        )
         trace.reranked_ids = [doc.id for doc in reranked]
+        trace.reranked_sources = [doc.public_source() for doc in reranked]
 
         summaries = await self._summarize_documents(question, reranked, trace)
         missing = await self._explore_missing_knowledge(question, summaries, trace)
@@ -411,6 +518,35 @@ class MedRGAGPipeline:
 
         combined = rerank_documents(question, [*reranked, *generated])
         selected, decision = await self._select_documents(question, combined, trace)
+        # If the question names a concrete guide or drug and its passage was
+        # retrieved, do not cite a different disease guideline merely because
+        # it repeats one numeric recommendation. Generated context may still
+        # help reasoning, but it can never be presented as a citation.
+        focused_candidates = [
+            doc for doc in combined
+            if doc.is_external_citation and _matches_explicit_focus(question, doc)
+        ]
+        if focused_candidates:
+            focused_ids = {doc.id for doc in focused_candidates}
+            focused_selected = [doc for doc in selected if doc.id in focused_ids]
+            if not focused_selected:
+                focused_selected = focused_candidates[:1]
+            selected = [
+                *focused_selected,
+                *(doc for doc in selected if doc.is_generated),
+            ][: self.top_k]
+        protected = ensure_external_evidence(
+            selected,
+            combined,
+            self.top_k,
+            minimum_external=1 if focused_candidates else 2,
+        )
+        if [doc.id for doc in protected] != [doc.id for doc in selected]:
+            decision.selection_reason = (
+                f"{decision.selection_reason}；证据保护规则补回真实检索来源，避免生成背景挤占全部可引用证据。"
+            ).strip("；")
+            decision.selected_ids = [doc.id for doc in protected]
+        selected = protected
         citations = [doc for doc in selected if doc.is_external_citation]
 
         trace.kads_requirements = decision.knowledge_requirements
@@ -473,7 +609,12 @@ class MedRGAGPipeline:
         for doc, result in zip(documents, results):
             if isinstance(result, Exception):
                 trace.degraded_stages.append(f"summary:{doc.id}")
-                summaries.append(DocumentSummary(doc.id, NO_USEFUL_INFORMATION, False))
+                extract = _extract_relevant_passages(question, doc.text)
+                if extract:
+                    trace.degraded_stages.append(f"summary_extract:{doc.id}")
+                    summaries.append(DocumentSummary(doc.id, extract, True, "extractive_fallback"))
+                else:
+                    summaries.append(DocumentSummary(doc.id, NO_USEFUL_INFORMATION, False, "failed"))
             else:
                 summaries.append(result)
         trace.summary_count = len(summaries)
@@ -679,6 +820,8 @@ __all__ = [
     "KADSDecision",
     "evidence_from_kb",
     "evidence_from_web",
+    "diversify_documents",
+    "ensure_external_evidence",
     "rerank_documents",
     "rrf_fuse",
     "select_documents_kads",

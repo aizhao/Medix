@@ -46,13 +46,21 @@ app = FastAPI(
     version="0.2.0",
     description="Provenance-aware multi-agent medical RAG service",
 )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# The bundled frontend is served same-origin and the Vite dev server proxies
+# /api, so cross-origin access is denied unless explicitly allowlisted.
+_CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("MEDIX_CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+if _CORS_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_CORS_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 @app.on_event("startup")
@@ -160,7 +168,9 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
     state = _state(request)
     session_id = payload.session_id or str(uuid.uuid4())
     store = state["store"]
-    store.append_message(session_id, "user", payload.message, metadata={"source": "user_input", "user_id": payload.user_id, "request_id": request_id}, owner_id=payload.user_id)
+    persist_conversation = str(payload.context.get("evaluation_mode") or "") != "rag_only"
+    if persist_conversation:
+        store.append_message(session_id, "user", payload.message, metadata={"source": "user_input", "user_id": payload.user_id, "request_id": request_id}, owner_id=payload.user_id)
 
     try:
         result = await state["coordinator"].process(
@@ -171,7 +181,8 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
             user_id=payload.user_id,
         )
     except Exception as exc:
-        store.append_message(session_id, "assistant", "医学问答服务暂时不可用。", metadata={"status": "failed", "error": str(exc)[:1000], "request_id": request_id, "source": "api_error"}, owner_id=payload.user_id)
+        if persist_conversation:
+            store.append_message(session_id, "assistant", "医学问答服务暂时不可用。", metadata={"status": "failed", "error": str(exc)[:1000], "request_id": request_id, "source": "api_error"}, owner_id=payload.user_id)
         raise HTTPException(status_code=502, detail=f"医学问答服务暂时不可用: {exc}") from exc
 
     answer = str(result.get("answer") or "抱歉，系统未能生成回答。")
@@ -212,7 +223,8 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
             for item in (result.get("tool_results") or [])
         ],
     })
-    store.append_message(session_id, "assistant", answer, metadata=message_metadata, owner_id=payload.user_id)
+    if persist_conversation:
+        store.append_message(session_id, "assistant", answer, metadata=message_metadata, owner_id=payload.user_id)
     return response
 
 
@@ -737,16 +749,27 @@ async def upload_document(request: Request, file: UploadFile = File(...), catego
     upload_dir.mkdir(parents=True, exist_ok=True)
     safe_name = f"{uuid.uuid4().hex}{suffix}"
     target = upload_dir / safe_name
+    max_bytes = _positive_int_env("MEDIX_MAX_UPLOAD_MB", 50) * 1024 * 1024
     digest = hashlib.sha256()
     size = 0
+    oversized = False
     with target.open("wb") as output:
         while True:
             block = file.file.read(1024 * 1024)
             if not block:
                 break
+            size += len(block)
+            if size > max_bytes:
+                oversized = True
+                break
             output.write(block)
             digest.update(block)
-            size += len(block)
+    if oversized:
+        target.unlink(missing_ok=True)
+        raise HTTPException(status_code=413, detail=f"文件超过 {max_bytes // (1024 * 1024)} MB 上限")
+    if size == 0:
+        target.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="上传文件为空")
     store = _state(request)["store"]
     existing = store.find_document_by_sha256(digest.hexdigest())
     if existing:

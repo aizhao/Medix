@@ -19,6 +19,13 @@ _HIGH_RISK = re.compile(
     r"肝功能|肾功能|诊断|确诊|治疗方案|手术|急救|drug dose|dosage|pregnan)",
     re.IGNORECASE,
 )
+_MISSING_EVIDENCE_CLAIM = re.compile(
+    r"(未提供|未提及|未包含|未找到|没有找到|缺少|缺失|无法确认|无法根据|证据不足|资料不足).{0,40}"
+    r"(信息|证据|资料|内容|结论|答案|禁忌|用途|指南|推荐)?|"
+    r"无法.{0,30}(?:推断|还原|得出|核实)|"
+    r"不等同于.{0,40}(?:不能|不可).{0,20}(?:替代|作为)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -82,6 +89,12 @@ class EvidenceGate:
 
         verifiable: List[Dict[str, Any]] = []
         for index, finding in enumerate(report.key_findings):
+            if _MISSING_EVIDENCE_CLAIM.search(finding):
+                decision.rejected_findings.append({
+                    "finding": finding,
+                    "reason": "仅描述缺少证据，不构成对用户问题的有效回答",
+                })
+                continue
             cited = list(dict.fromkeys(_CITATION.findall(finding)))
             invalid = [source_id for source_id in cited if source_id not in sources]
             if not cited or invalid:
@@ -117,7 +130,7 @@ class EvidenceGate:
         evidence_blocks = []
         for source_id, source in sources.items():
             evidence_blocks.append(
-                f"[{source_id}] title={source.get('title', '')}\n{str(source.get('excerpt', ''))[:1200]}"
+                f"[{source_id}] title={source.get('title', '')}\n{str(source.get('excerpt', ''))[:1600]}"
             )
         claims = [
             {"index": item["index"], "claim": item["text"], "citation_ids": item["citation_ids"]}
@@ -236,9 +249,14 @@ class EvidenceFirstMedicalWorkflow:
         warnings = []
         if decision.status != "passed":
             warnings.extend(decision.reasons or ["证据不足，回答已安全降级。"])
+        supported_ids: set[str] = set()
+        for item in [*decision.supported_findings, *decision.supported_recommendations]:
+            supported_ids.update(_CITATION.findall(item))
         citations = [
             source for source in report.sources
-            if source.get("citation_allowed", True) and source.get("type") != "generated"
+            if source.get("citation_allowed", True)
+            and source.get("type") != "generated"
+            and str(source.get("id")) in supported_ids
         ]
         return {
             "answer": answer,

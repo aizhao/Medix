@@ -34,6 +34,7 @@ wheels/
 
 # 虚拟环境
 .venv/
+.venv-eval/
 venv/
 ENV/
 env/
@@ -58,6 +59,7 @@ frontend/dist/
 .pytest_cache/
 .coverage
 htmlcov/
+evals/reports/
 .mypy_cache/
 .ruff_cache/
 .pyright/
@@ -69,3 +71,9 @@ htmlcov/
 # 会话记录
 session_summaries/*.md
 agent_identities/*.md
+
+# 本地临时文件与个人笔记
+tmp/
+.qoder/
+导学-*.md
+面经-*.md
