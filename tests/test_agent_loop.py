@@ -33,10 +33,10 @@ class _FakeLLMClient:
 
 
 class _FakeAgent:
-    agent_id = "test_agent"
     config = {"temperature": 0.0}
 
-    def __init__(self, scripted, executed):
+    def __init__(self, scripted, executed, agent_id="test_agent"):
+        self.agent_id = agent_id
         self.llm_client = _FakeLLMClient(scripted)
         self.executed = executed
 
@@ -124,6 +124,50 @@ class BudgetTests(unittest.TestCase):
     def test_constructor_budget_precedence(self):
         self.assertEqual(AgentLoop().max_tool_calls, AGENT_LOOP_CONFIG["max_tool_calls"])
         self.assertEqual(AgentLoop(max_tool_calls=7).max_tool_calls, 7)
+
+
+class ConstraintTests(unittest.TestCase):
+    def _run(self, loop, agent):
+        return asyncio.run(loop.run(agent, {"question": "q"}))
+
+    def test_validator_reports_block_severity(self):
+        from constraints import ConstraintValidator
+        validator = ConstraintValidator()
+        result = validator.validate_tool_call("consultation_agent", "disease_code")
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["severity"], "block")
+        self.assertTrue(validator.validate_tool_call("consultation_agent", "search_knowledge")["valid"])
+
+    def test_blocked_tool_is_not_executed(self):
+        executed = []
+        agent = _FakeAgent([
+            LLMResponse(content=None, tool_calls=[_tool_call(1, name="disease_code")],
+                        finish_reason="tool_calls"),
+            _final("已改用允许的工具回答"),
+        ], executed, agent_id="consultation_agent")
+        loop = AgentLoop(max_iterations=5, max_tool_calls=2)
+
+        result = self._run(loop, agent)
+
+        self.assertTrue(result["answer"].startswith("已改用允许的工具回答"))
+        self.assertEqual(executed, [])
+        blocked = [r for r in result["tool_results"] if r.get("blocked")]
+        self.assertEqual(len(blocked), 1)
+        self.assertIn("disease_code", blocked[0]["reason"])
+
+    def test_warn_mode_still_executes(self):
+        executed = []
+        agent = _FakeAgent([
+            LLMResponse(content=None, tool_calls=[_tool_call(1, name="disease_code")],
+                        finish_reason="tool_calls"),
+            _final("warn 模式下执行了"),
+        ], executed, agent_id="consultation_agent")
+        loop = AgentLoop(max_iterations=5, max_tool_calls=2, constraint_mode="warn")
+
+        result = self._run(loop, agent)
+
+        self.assertEqual([name for name, _ in executed], ["disease_code"])
+        self.assertTrue(result["answer"].startswith("warn 模式下执行了"))
 
 
 if __name__ == "__main__":

@@ -37,3 +37,8 @@ AGENT_LOOP_CONFIG = {
     "max_tool_calls": int(os.getenv("MEDIX_AGENT_MAX_TOOL_CALLS", "2")),
 }
 
+# 工具约束执行模式：block=拦截并拒绝执行；warn=仅记录警告（调试用）。
+CONSTRAINT_CONFIG = {
+    "mode": os.getenv("MEDIX_CONSTRAINT_MODE", "block"),
+}
+

@@ -63,12 +63,12 @@ class ConstraintValidator:
 
         # 检查工具是否在允许列表中
         if tool_name not in allowed_tools:
-            reason = f"工具 {tool_name} 不在 {agent_id} 的推荐工具列表中"
-            logger.warning(f"⚠️ {reason}")
+            reason = f"工具 {tool_name} 不在 {agent_id} 的允许工具列表中"
+            logger.warning(f"⛔ {reason}")
             return {
                 "valid": False,
                 "reason": reason,
-                "severity": "warning"  # 警告级别（不阻止执行，只记录）
+                "severity": "block"  # 阻断级别：运行时拦截，不允许执行
             }
 
         return {"valid": True}

@@ -11,7 +11,7 @@ from loguru import logger
 
 from .state_manager import StateManager, TaskStatus
 from .llm_client import LLMResponse
-from config import AGENT_LOOP_CONFIG
+from config import AGENT_LOOP_CONFIG, CONSTRAINT_CONFIG
 
 # Harness Engineering: 约束验证和自动修复
 try:
@@ -33,7 +33,7 @@ class AgentLoop:
     - 自动记录每轮的 user/assistant 消息
     """
 
-    def __init__(self, max_iterations: int = 10, short_term_memory: Optional[Any] = None, max_tool_calls: Optional[int] = None):
+    def __init__(self, max_iterations: int = 10, short_term_memory: Optional[Any] = None, max_tool_calls: Optional[int] = None, constraint_mode: Optional[str] = None):
         """
         初始化Agent循环引擎
 
@@ -42,12 +42,18 @@ class AgentLoop:
             short_term_memory: 短期记忆管理器（可选）
             max_tool_calls: 最大 Skill 调用次数（硬性限制；默认取
                 AGENT_LOOP_CONFIG，即环境变量 MEDIX_AGENT_MAX_TOOL_CALLS，默认 2）
+            constraint_mode: 约束执行模式 "block"（拦截违规调用，默认）或
+                "warn"（仅记录警告）；默认取环境变量 MEDIX_CONSTRAINT_MODE
         """
         self.max_iterations = max_iterations
         self.max_tool_calls = (
             max_tool_calls
             if max_tool_calls is not None
             else AGENT_LOOP_CONFIG["max_tool_calls"]
+        )
+        self.constraint_mode = (
+            constraint_mode if constraint_mode is not None
+            else CONSTRAINT_CONFIG["mode"]
         )
         self.state_manager = StateManager()
         self.short_term_memory = short_term_memory
@@ -187,6 +193,24 @@ class AgentLoop:
                                     tool_call.name
                                 )
                                 if not validation_result.get("valid"):
+                                    severity = validation_result.get("severity", "warning")
+                                    if severity == "block" and self.constraint_mode == "block":
+                                        reason = validation_result.get("reason", "约束校验失败")
+                                        logger.warning(f"⛔ 工具 {tool_call.name} 被约束拦截: {reason}")
+                                        messages.append(
+                                            agent.llm_client.create_tool_message(
+                                                tool_call_id=tool_call.id,
+                                                tool_name=tool_call.name,
+                                                result={"error": f"工具调用被约束拦截：{reason}"}
+                                            )
+                                        )
+                                        tool_results.append({
+                                            "tool": tool_call.name,
+                                            "arguments": tool_call.arguments,
+                                            "blocked": True,
+                                            "reason": reason,
+                                        })
+                                        continue
                                     logger.warning(
                                         f"⚠️ 约束警告: {validation_result.get('reason')}"
                                     )
