@@ -85,6 +85,19 @@ MediX 是一个 Python、FastAPI 与 Vue 3 构建的医学 AI 应用。它将急
 - 批量解析、批量向量化、批量删除，配合真实任务进度轮询。
 - 服务健康/就绪状态、知识库统计、响应式布局与明暗主题。
 
+### 任务导向智能体基础设施
+
+- Deep Agent Runtime：LLM 生成结构化 DAG 计划（确定性校验依赖与无环、失败带反馈重试），按拓扑批次并发执行，联合 token/工具/时间预算，JSON Checkpoint 断点恢复。
+- 上下文工程：token 预算管理、优先级排序、最新用户消息固定、头尾抽取压缩、字符 2-gram 相似去重与 LRU 工具结果卸载。
+- Skill 渐进式加载与 MCP 网关：Skill 首次调用时才解析工厂，工具白名单缓存；MCP 服务经 HTTP JSON-RPC 接入并转成 OpenAI tools 格式。
+- 动态 SubAgent 管理：按能力路由、空闲实例复用、最大并发与空闲回收。
+- 工作区与代码沙箱：任务级目录隔离、路径穿越防护；`python -I` 受限环境子进程执行、超时强杀与输出截断。
+- 深度研究流水线：检索规划 → 知识库/网络并行检索 → MedRGAG 融合 → 证据综合 → 报告成稿，全流程可检查点恢复。
+- 数据分析与交付物：CSV/TSV 列类型检测、描述统计与 Pearson 相关性；Markdown 报告转 Word（标题/表格/粗体）、多工作表 Excel；zip/tar 档案只读分析与防 zip-slip 文本抽取。
+- Harness Hooks 控制面：生命周期钩子（task/step/tool 事件）、优先级调度、门控事件否决、异常隔离与连续失败熔断。
+- HITL 审批：敏感操作识别、策略自动放行/拒绝、人工审批、超时过期与全流程审计日志。
+- 可观测与评测：执行轨迹记录与 HTML 瀑布图/Mermaid 甘特图渲染；轨迹评测（步骤/耗时/预算加权评分）与组件级消融实验框架。
+
 ### 持久化与可审计状态
 
 | 数据 | 当前事实源 | 内容 |
@@ -354,9 +367,11 @@ flowchart TD
 | `backend/` | REST/SSE、知识库任务、文件服务、SQLite 持久化 |
 | `agents/` | 三类专业 Agent、LeadAgent、Swarm 协作与 Deep Agent Runtime |
 | `.claude/skills/` | 可自动发现、转成 function calling 的医学工具 |
-| `knowledge/` | 解析检索、网络搜索、MedRGAG、证据综合与 Evidence Gate |
+| `knowledge/` | 解析检索、网络搜索、MedRGAG、证据综合与 Evidence Gate、深度研究与数据分析、交付物生成、档案分析 |
 | `memory/` | SQLite 短期上下文、可选 Mem0、摘要与熵管理 |
-| `constraints/` | Agent 能力约束、禁用行为与输出自动修复 |
+| `constraints/` | Agent 能力约束、禁用行为、输出自动修复与 Harness Hooks 控制面 |
+| `core/` | LLMClient、SkillRegistry、MCP 网关、上下文管理、工作区与沙箱、HITL 审批、轨迹可视化 |
+| `evals/` | 固定问答集、确定性指标、DeepEval 适配、任务轨迹评测与消融实验框架 |
 | `frontend/` | Vue 3 聊天、证据和知识库工作台 |
 
 ## 医学问答工作流
@@ -472,13 +487,13 @@ MiniBench 现配套 `medix_qa_bench_v0.1`：16 条人工核验种子题覆盖 FD
 medix-agent-swarm/
 ├── .claude/skills/            # 9 个可自动发现的医学 Skill
 ├── agents/                    # 三类 Worker、LeadAgent、Swarm 协作
-│   └── runtime/               # Deep Agent Runtime（Planner 等）
+│   └── runtime/               # Deep Agent Runtime（Planner/Scheduler/Executor/预算/Checkpoint）
 ├── backend/                   # FastAPI、Pydantic Schema、SQLiteStore
-├── constraints/               # 运行约束校验与输出自动修复
-├── core/                      # LLMClient、AgentLoop、SkillRegistry
-├── evals/                     # 固定问答集、确定性指标、DeepEval 适配与报告 runner
+├── constraints/               # 约束校验、自动修复与 Harness Hooks 控制面
+├── core/                      # LLMClient、SkillRegistry、上下文管理、MCP 网关、HITL、轨迹可视化
+├── evals/                     # 问答评测 runner、任务轨迹评测与消融实验框架
 ├── frontend/                  # Vue 3 产品化工作台
-├── knowledge/                 # 知识库、MedRGAG、Evidence Gate 与深度研究
+├── knowledge/                 # 知识库、MedRGAG、Evidence Gate、深度研究、数据分析与交付物
 │   ├── parser/                # PDF、Word、Excel、Text 解析器
 │   ├── scripts/               # 本地批量导入与 MiniBench 构建
 │   ├── chunking.py            # token 安全的语义切分
@@ -545,6 +560,8 @@ python -m unittest discover -s tests -v
 - 医学问题强制检索、高风险权威来源要求和证据不足拒答。
 - MiniBench 来源元数据、许可校验、内容哈希和去重。
 - 固定问答 Schema、语料引用、Recall@K/MRR/nDCG、引用和拒答混淆矩阵。
+- Deep Agent Runtime（计划校验/依赖调度/预算/检查点恢复）、上下文管理、Skill 渐进加载、MCP 网关、工作区与沙箱。
+- 深度研究流水线、数据分析、交付物生成、档案安全分析、Hooks 控制面、HITL 审批、轨迹可视化与评测、消融框架。
 
 评测集校验与完整运行方式见 [evals/README.md](evals/README.md)。无需模型调用即可先校验 16 条 goldens：
 
@@ -620,6 +637,11 @@ npm run build
 - [x] 45 文档 MiniBench 冻结语料构建与哈希验证
 - [ ] LLM 原生 token streaming 和可取消的后端推理任务
 - [x] 16 条固定医学问答种子集、确定性检索/引用/拒答指标与 DeepEval 语义报告
+- [x] Deep Agent Runtime：DAG 计划、联合预算、检查点恢复与任务级工具预算
+- [x] 上下文工程：预算管理、语义压缩、相似去重与工具结果卸载
+- [x] Skill 渐进式加载、MCP 工具网关与动态 SubAgent 管理
+- [x] 工作区隔离、受限代码沙箱、深度研究流水线与数据分析/交付物生成
+- [x] Harness Hooks 控制面、HITL 审批、轨迹可视化、轨迹评测与消融实验框架
 - [ ] 扩充至 100–200 条双人复核 goldens，并建立版本间回归阈值
 - [ ] 认证、RBAC、多租户、审计、限流和上传安全扫描
 - [ ] 持久任务队列、对象存储、共享 SQL 数据库与独立 Milvus
