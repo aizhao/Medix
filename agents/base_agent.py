@@ -58,8 +58,9 @@ class BaseAgent(ABC):
         pass
 
     def get_tools_for_llm(self) -> List[Dict[str, Any]]:
-        """获取 OpenAI function calling 格式的列表"""
-        return self.skill_registry.to_openai_format()
+        """获取 OpenAI function calling 格式的列表（config.allowed_tools 白名单可选）"""
+        allowed_tools = self.config.get('allowed_tools')
+        return self.skill_registry.to_openai_format(allowed_tools=allowed_tools)
 
     async def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """
