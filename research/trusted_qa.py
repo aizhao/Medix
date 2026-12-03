@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from loguru import logger
 
 from core import LLMClient
+from core.tracing import trace_stage
 from research.deep_research_workflow import DeepResearchWorkflow
 from research.evidence_synthesizer import ResearchReport
 
@@ -56,6 +57,20 @@ def _extract_json(text: str) -> Dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("verification response was not an object")
     return value
+
+
+async def _emit_stage(
+    event_sink: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]],
+    stage: str,
+    label: str,
+    status: str = "running",
+) -> None:
+    if event_sink is None:
+        return
+    try:
+        await event_sink(stage, {"label": label, "status": status})
+    except Exception as exc:
+        logger.warning(f"Stage event emit failed ({stage}): {exc}")
 
 
 class EvidenceGate:
@@ -215,20 +230,28 @@ class EvidenceFirstMedicalWorkflow:
         question: str,
         context: Optional[Dict[str, Any]] = None,
         agent_findings: Optional[List[Dict[str, Any]]] = None,
+        event_sink: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
         # Agent findings are carried into the evidence trace and final synthesis
         # context; retrieved sources remain the only citation-authorized inputs.
+        await _emit_stage(event_sink, "evidence_retrieval", "检索并重排医学证据")
         try:
-            report = await self.research_workflow.run(
-                question,
-                context=context,
-                agent_findings=agent_findings or [],
-            )
-        except TypeError:
-            # Keep lightweight test doubles and legacy research workflows
-            # compatible while the unified stage is being adopted.
-            report = await self.research_workflow.run(question)
-        decision = await self.gate.evaluate(question, report)
+            with trace_stage("evidence_retrieval", "检索与重排证据"):
+                try:
+                    report = await self.research_workflow.run(
+                        question,
+                        context=context,
+                        agent_findings=agent_findings or [],
+                    )
+                except TypeError:
+                    # Keep lightweight test doubles and legacy research workflows
+                    # compatible while the unified stage is being adopted.
+                    report = await self.research_workflow.run(question)
+        finally:
+            pass
+        await _emit_stage(event_sink, "evidence_gate", "核验结论是否被证据支持")
+        with trace_stage("evidence_gate", "核验证据支持性"):
+            decision = await self.gate.evaluate(question, report)
         trace = dict(report.evidence_trace or {})
         trace["evidence_gate"] = decision.to_dict()
         trace["pipeline"] = "medrgag_evidence_stage"

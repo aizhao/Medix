@@ -1,0 +1,232 @@
+{
+  "schema_version": 1,
+  "corpus_id": "medix-minibench-v0.1",
+  "note": "Committed ID/title/filename index for offline eval validation; full manifest stays in data/uploads (gitignored).",
+  "documents": [
+    {
+      "id": "nhc-hypertension-diet-guide-2023",
+      "title": "成人高血压食养指南（2023年版）",
+      "filename": "nhc_hypertension_diet_guide_2023.pdf"
+    },
+    {
+      "id": "nhc-hypertension-diet-guide-faq-2023",
+      "title": "《成人高血压食养指南（2023年版）》问答",
+      "filename": "nhc_hypertension_diet_guide_faq_2023.pdf"
+    },
+    {
+      "id": "nhc-diabetes-diet-guide-faq-2023",
+      "title": "《成人糖尿病食养指南（2023年版）》问答",
+      "filename": "nhc_diabetes_diet_guide_faq_2023.pdf"
+    },
+    {
+      "id": "nhc-hyperlipidemia-diet-guide-2023",
+      "title": "成人高脂血症食养指南（2023年版）",
+      "filename": "nhc_hyperlipidemia_diet_guide_2023.pdf"
+    },
+    {
+      "id": "nhc-hyperlipidemia-diet-guide-faq-2023",
+      "title": "《成人高脂血症食养指南（2023年版）》问答",
+      "filename": "nhc_hyperlipidemia_diet_guide_faq_2023.pdf"
+    },
+    {
+      "id": "fda-label-amlodipine",
+      "title": "AMLODIPINE BESYLATE / Amlodipine Besylate",
+      "filename": "fda-label-amlodipine.txt"
+    },
+    {
+      "id": "fda-label-losartan",
+      "title": "LOSARTAN POTASSIUM / Losartan Potassium",
+      "filename": "fda-label-losartan.txt"
+    },
+    {
+      "id": "fda-label-atorvastatin",
+      "title": "ATORVASTATIN CALCIUM / Atorvastatin calcium",
+      "filename": "fda-label-atorvastatin.txt"
+    },
+    {
+      "id": "fda-label-dapagliflozin",
+      "title": "DAPAGLIFLOZIN / FARXIGA",
+      "filename": "fda-label-dapagliflozin.txt"
+    },
+    {
+      "id": "fda-label-semaglutide",
+      "title": "ORAL SEMAGLUTIDE / OZEMPIC",
+      "filename": "fda-label-semaglutide.txt"
+    },
+    {
+      "id": "fda-label-insulin_glargine",
+      "title": "INSULIN GLARGINE / BASAGLAR KwikPen",
+      "filename": "fda-label-insulin_glargine.txt"
+    },
+    {
+      "id": "fda-label-carvedilol",
+      "title": "CARVEDILOL / Carvedilol",
+      "filename": "fda-label-carvedilol.txt"
+    },
+    {
+      "id": "fda-label-spironolactone",
+      "title": "SPIRONOLACTONE / spironolactone",
+      "filename": "fda-label-spironolactone.txt"
+    },
+    {
+      "id": "fda-label-metformin",
+      "title": "METFORMIN HCL / Metformin HCl",
+      "filename": "fda-label-metformin.txt"
+    },
+    {
+      "id": "fda-label-lisinopril",
+      "title": "LISINOPRIL / Lisinopril",
+      "filename": "fda-label-lisinopril.txt"
+    },
+    {
+      "id": "fda-label-hydrochlorothiazide",
+      "title": "HYDROCHLOROTHIAZIDE / Hydrochlorothiazide",
+      "filename": "fda-label-hydrochlorothiazide.txt"
+    },
+    {
+      "id": "fda-label-empagliflozin",
+      "title": "EMPAGLIFLOZIN / JARDIANCE",
+      "filename": "fda-label-empagliflozin.txt"
+    },
+    {
+      "id": "pmc-pmc9106086",
+      "title": "Controlled‐release oral melatonin supplementation for hypertension and nocturnal hypertension: A systematic review and meta‐analysis",
+      "filename": "pmc-pmc9106086.txt"
+    },
+    {
+      "id": "pmc-pmc9709250",
+      "title": "Efficacy evaluation of pulmonary hypertension therapy in patients with portal pulmonary hypertension: A systematic review and meta-analysis",
+      "filename": "pmc-pmc9709250.txt"
+    },
+    {
+      "id": "pmc-pmc9952891",
+      "title": "Primary Arterial Hypertension and Drug-Induced Hypertension in Philadelphia-Negative Classical Myeloproliferative Neoplasms: A Systematic Review",
+      "filename": "pmc-pmc9952891.txt"
+    },
+    {
+      "id": "pmc-pmc13619399",
+      "title": "Biochemical and renal-metabolic profiles distinguishing primary aldosteronism from essential hypertension: a systematic review and meta-analysis with implications for endocrine hypertension screening",
+      "filename": "pmc-pmc13619399.txt"
+    },
+    {
+      "id": "pmc-pmc12519707",
+      "title": "Effects of pulmonary arterial hypertension therapies on arterial oxygenation in patients with pulmonary hypertension associated with lung disease: a systematic review and meta-analysis",
+      "filename": "pmc-pmc12519707.txt"
+    },
+    {
+      "id": "pmc-pmc9747874",
+      "title": "Effect of sodium-glucose cotransporter-2 inhibitors on patients with essential hypertension and pre-hypertension: a meta-analysis",
+      "filename": "pmc-pmc9747874.txt"
+    },
+    {
+      "id": "pmc-pmc13632249",
+      "title": "Effects of different exercise-based rehabilitation programs in adults with pulmonary arterial hypertension and related pulmonary hypertension populations: a systematic review and network meta-analysis",
+      "filename": "pmc-pmc13632249.txt"
+    },
+    {
+      "id": "pmc-pmc11708905",
+      "title": "Zilebesiran and Hypertension: A Systematic Review and Meta-analysis",
+      "filename": "pmc-pmc11708905.txt"
+    },
+    {
+      "id": "pmc-pmc12536502",
+      "title": "Association between DDT or its byproducts and T2DM: a systematic review and meta-analysis",
+      "filename": "pmc-pmc12536502.txt"
+    },
+    {
+      "id": "pmc-pmc13399377",
+      "title": "Metformin + Insulin vs. Insulin for GDM and T2DM during pregnancy: systematic review and meta-analysis",
+      "filename": "pmc-pmc13399377.txt"
+    },
+    {
+      "id": "pmc-pmc7549608",
+      "title": "Quantitative assessment of TLR4 gene polymorphisms and T2DM risk: A meta‐analysis",
+      "filename": "pmc-pmc7549608.txt"
+    },
+    {
+      "id": "pmc-pmc9731104",
+      "title": "Efficacy of cinnamon supplementation on glycolipid metabolism in T2DM diabetes: A meta-analysis and systematic review",
+      "filename": "pmc-pmc9731104.txt"
+    },
+    {
+      "id": "pmc-pmc12274035",
+      "title": "Efficacy and Safety of Gliclazide versus Glimepiride in T2DM Patients: A Systematic Review",
+      "filename": "pmc-pmc12274035.txt"
+    },
+    {
+      "id": "pmc-pmc12521273",
+      "title": "Advances in the study of oral microbiota in association with T2DM: a systematic review",
+      "filename": "pmc-pmc12521273.txt"
+    },
+    {
+      "id": "pmc-pmc12652801",
+      "title": "The Role of VEGFA in T2DM-Nephropathy: A Genetic Association Study and Meta-Analysis",
+      "filename": "pmc-pmc12652801.txt"
+    },
+    {
+      "id": "pmc-pmc10390579",
+      "title": "Serum and supplemental vitamin D levels and insulin resistance in T2DM populations: a meta-analysis and systematic review",
+      "filename": "pmc-pmc10390579.txt"
+    },
+    {
+      "id": "pmc-pmc13646529",
+      "title": "SGLT2 inhibitors, semaglutide, and finerenone in diabetic kidney disease: a Bayesian network meta-analysis",
+      "filename": "pmc-pmc13646529.txt"
+    },
+    {
+      "id": "pmc-pmc7549924",
+      "title": "Efficacy of Once-Weekly Semaglutide vs Empagliflozin Added to Metformin in Type 2 Diabetes: Patient-Level Meta-analysis",
+      "filename": "pmc-pmc7549924.txt"
+    },
+    {
+      "id": "pmc-pmc11637449",
+      "title": "Metformin versus insulin in gestational diabetes mellitus: a systematic review",
+      "filename": "pmc-pmc11637449.txt"
+    },
+    {
+      "id": "pmc-pmc10375936",
+      "title": "Comparative efficacy and safety profile of once-weekly Semaglutide versus once-daily Sitagliptin as an add-on to metformin in patients with type 2 diabetes: a systematic review and meta-analysis",
+      "filename": "pmc-pmc10375936.txt"
+    },
+    {
+      "id": "pmc-pmc8099977",
+      "title": "Once-Daily Oral Semaglutide Versus Injectable GLP-1 RAs in People with Type 2 Diabetes Inadequately Controlled on Basal Insulin: Systematic Review and Network Meta-analysis",
+      "filename": "pmc-pmc8099977.txt"
+    },
+    {
+      "id": "pmc-pmc11326657",
+      "title": "Semaglutide in Heart Failure: A Systematic Review of Outcomes of Semaglutide in Heart Failure Patients",
+      "filename": "pmc-pmc11326657.txt"
+    },
+    {
+      "id": "pmc-pmc12213467",
+      "title": "Comparative effects of acupuncture and metformin on insulin sensitivity in women with polycystic ovary syndrome: a systematic review and meta-analysis",
+      "filename": "pmc-pmc12213467.txt"
+    },
+    {
+      "id": "who-hypertension-pharmacological-guideline-2021",
+      "title": "WHO guideline for the pharmacological treatment of hypertension in adults",
+      "filename": "who_hypertension_pharmacological_guideline_2021.pdf"
+    },
+    {
+      "id": "who-hypertension-evidence-annex-a-2021",
+      "title": "WHO hypertension guideline web annex A: summary of evidence",
+      "filename": "who_hypertension_evidence_annex_a_2021.pdf"
+    },
+    {
+      "id": "who-hypertension-decision-annex-b-2021",
+      "title": "WHO hypertension guideline web annex B: evidence-to-decision frameworks",
+      "filename": "who_hypertension_decision_annex_b_2021.pdf"
+    },
+    {
+      "id": "who-pen-primary-care-2020",
+      "title": "WHO package of essential noncommunicable disease interventions for primary health care",
+      "filename": "who_pen_primary_care_2020.pdf"
+    },
+    {
+      "id": "who-global-hypertension-report-2025",
+      "title": "Global report on hypertension 2025: high stakes, turning evidence into action",
+      "filename": "who_global_hypertension_report_2025.pdf"
+    }
+  ]
+}

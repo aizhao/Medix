@@ -1,6 +1,9 @@
 import asyncio
+import os
 import unittest
+from unittest import mock
 
+from research.deep_research_workflow import _env_flag
 from research.medrgag import (
     EvidenceDocument,
     MedRGAGPipeline,
@@ -137,6 +140,16 @@ class MedRGAGTests(unittest.TestCase):
             "metadata": {"type": "clinical_guideline", "authority_level": "low"},
         })
         self.assertEqual(low_quality.authority, 0.45)
+
+
+class EnvFlagTests(unittest.TestCase):
+    def test_disable_web_search_flag(self):
+        for value in ("1", "true", "YES", "on"):
+            with mock.patch.dict(os.environ, {"MEDIX_DISABLE_WEB_SEARCH": value}):
+                self.assertTrue(_env_flag("MEDIX_DISABLE_WEB_SEARCH"))
+        for value in ("0", "off", ""):
+            with mock.patch.dict(os.environ, {"MEDIX_DISABLE_WEB_SEARCH": value}):
+                self.assertFalse(_env_flag("MEDIX_DISABLE_WEB_SEARCH"))
 
 
 if __name__ == "__main__":

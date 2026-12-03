@@ -5,6 +5,19 @@ Secrets must never be committed to the repository. Copy ``.env.example`` to
 """
 import os
 
+_TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"0", "false", "no", "off"}
+
+
+def _optional_bool(name: str):
+    """None when unset, so the provider's own default is left untouched."""
+    value = os.getenv(name, "").strip().lower()
+    if value in _TRUTHY:
+        return True
+    if value in _FALSY:
+        return False
+    return None
+
 
 LLM_CONFIG = {
     "api_key": os.getenv("MEDIX_LLM_API_KEY", ""),
@@ -12,6 +25,9 @@ LLM_CONFIG = {
     "base_url": os.getenv("MEDIX_LLM_BASE_URL", "https://api.openai.com/v1"),
     "temperature": float(os.getenv("MEDIX_LLM_TEMPERATURE", "0.7")),
     "max_tokens": int(os.getenv("MEDIX_LLM_MAX_TOKENS", "8192")),
+    # Reasoning models (Qwen3 etc.) spend most latency/tokens thinking;
+    # MEDIX_LLM_ENABLE_THINKING=false switches them to direct answers.
+    "enable_thinking": _optional_bool("MEDIX_LLM_ENABLE_THINKING"),
 }
 
 MEM0_CONFIG = {"api_key": os.getenv("MEM0_API_KEY", "")}

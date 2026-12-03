@@ -67,6 +67,9 @@ class FakeEvidenceWorkflow:
 
 
 class FakeLeadAgent:
+    def __init__(self):
+        self.streamed = []
+
     async def assess_and_decompose(self, question, context=None):
         return {
             "subtasks": [{
@@ -75,8 +78,13 @@ class FakeLeadAgent:
             }]
         }
 
-    async def synthesize_single_result(self, question, agent_result, evidence):
-        return f"基于证据：{evidence.get('answer', '')}"
+    async def synthesize_single_result(self, question, agent_result, evidence, token_sink=None):
+        answer = f"基于证据：{evidence.get('answer', '')}"
+        if token_sink is not None:
+            for piece in ["基于证据：", evidence.get("answer", "")]:
+                self.streamed.append(piece)
+                await token_sink(piece)
+        return answer
 
 
 class ExplodingLeadAgent:
@@ -208,11 +216,48 @@ class TrustedQATests(unittest.TestCase):
         coordinator.consultation_agent = FakeWorker()
         coordinator.diagnostic_agent = FakeWorker()
         coordinator.research_agent = FakeWorker()
-        result = asyncio.run(coordinator.process("什么是高血压？", session_id="route-test"))
+        chunks = []
+        events = []
+
+        async def token_sink(piece):
+            chunks.append(piece)
+
+        async def event_sink(name, data):
+            events.append((name, data))
+
+        result = asyncio.run(coordinator.process(
+            "什么是高血压？",
+            session_id="route-test",
+            token_sink=token_sink,
+            event_sink=event_sink,
+        ))
         self.assertEqual(result["mode"], "medrgag_guided_single")
         self.assertEqual(len(coordinator._evidence_workflow.calls), 1)
         self.assertEqual(result["evidence_trace"]["route"]["route"], "medical_evidence")
         self.assertIn("consultation_agent", result["agents_involved"])
+        self.assertEqual("".join(chunks), result["answer"])
+        stage_names = [stage["name"] for stage in result["evidence_trace"]["timings"]["stages"]]
+        self.assertEqual(stage_names, ["routing", "decompose", "agent", "synthesis"])
+        self.assertIn("routing", [name for name, _ in events])
+        self.assertIn("synthesis", [name for name, _ in events])
+
+    def test_evidence_workflow_emits_stage_events(self):
+        report = ResearchReport(
+            query="高血压如何管理",
+            key_findings=["管理应结合血压与总体风险 [kb-guide]"],
+            sources=[source()],
+        )
+        workflow = EvidenceFirstMedicalWorkflow(
+            llm_client=VerificationLLM(),
+            research_workflow=FakeResearchWorkflow(report),
+        )
+        events = []
+
+        async def event_sink(name, data):
+            events.append(name)
+
+        asyncio.run(workflow.run(report.query, event_sink=event_sink))
+        self.assertEqual(events, ["evidence_retrieval", "evidence_gate"])
 
     def test_rag_only_evaluation_bypasses_agents_and_memory(self):
         coordinator = object.__new__(SwarmCoordinator)

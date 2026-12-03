@@ -230,7 +230,7 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
 
 @app.post("/api/v1/chat/stream")
 async def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
-    """SSE endpoint: emits workflow stages and the final structured response."""
+    """SSE endpoint: streams pipeline stages and real answer deltas."""
     async def events():
         started = time.perf_counter()
         request_id = str(uuid.uuid4())
@@ -242,25 +242,57 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
         def emit(event: str, data: Dict[str, Any]) -> str:
             return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
+        # The coordinator runs as a sibling task and reports progress through
+        # this queue, so stage changes and token deltas reach the client as they
+        # happen instead of being replayed after the whole request completes.
+        queue: "asyncio.Queue[tuple[str, Any]]" = asyncio.Queue()
+
+        async def event_sink(name: str, data: Dict[str, Any]) -> None:
+            await queue.put(("stage", {"name": name, **data}))
+
+        async def token_sink(text: str) -> None:
+            if text:
+                await queue.put(("answer_delta", {"text": text}))
+
+        async def runner() -> None:
+            try:
+                result = await state["coordinator"].process(
+                    question=payload.message,
+                    context=payload.context,
+                    session_id=session_id,
+                    enable_swarm=payload.enable_swarm,
+                    user_id=payload.user_id,
+                    token_sink=token_sink,
+                    event_sink=event_sink,
+                )
+                await queue.put(("__result__", result))
+            except Exception as exc:  # surfaced to the SSE consumer below
+                await queue.put(("__error__", exc))
+
         yield emit("accepted", {"request_id": request_id, "session_id": session_id})
-        await asyncio.sleep(0)
-        yield emit("stage", {"name": "routing", "label": "分析问题并选择 Agent"})
+        runner_task = asyncio.create_task(runner())
+        streamed = False
         try:
-            result = await state["coordinator"].process(
-                question=payload.message,
-                context=payload.context,
-                session_id=session_id,
-                enable_swarm=payload.enable_swarm,
-                user_id=payload.user_id,
-            )
+            while True:
+                try:
+                    kind, data = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                if kind == "__result__":
+                    result = data
+                    break
+                if kind == "__error__":
+                    raise data
+                if kind == "answer_delta":
+                    streamed = True
+                yield emit(kind, data)
+
             answer = str(result.get("answer") or "抱歉，系统未能生成回答。")
-            yield emit("stage", {"name": "evidence", "label": "整理检索证据和来源"})
-            # AgentLoop currently returns a completed answer; expose it incrementally
-            # over SSE so the UI remains responsive while token-level generation is
-            # added to LLMClient in the next iteration.
-            for offset in range(0, len(answer), 80):
-                yield emit("answer_delta", {"text": answer[offset:offset + 80]})
-                await asyncio.sleep(0)
+            # Deterministic evidence answers are composed at the end of the
+            # pipeline, so send them once when no deltas were streamed.
+            if not streamed:
+                yield emit("answer", {"text": answer})
             warnings = list(result.get("warnings") or [])
             if result.get("timeout_occurred"):
                 warnings.append("部分 Agent 未在时限内完成，当前结果可能不完整。")
@@ -300,6 +332,10 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
             error_message = f"医学问答服务暂时不可用: {exc}"
             store.append_message(session_id, "assistant", "医学问答服务暂时不可用。", metadata={"status": "failed", "error": str(exc)[:1000], "request_id": request_id, "source": "api_error"}, owner_id=payload.user_id)
             yield emit("error", {"message": error_message, "request_id": request_id, "retryable": getattr(exc, "medix_non_retryable", False) is False})
+        finally:
+            if not runner_task.done():
+                runner_task.cancel()
+                await asyncio.gather(runner_task, return_exceptions=True)
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

@@ -5,12 +5,14 @@ LLM客户端
 """
 import asyncio
 import json
-from typing import List, Dict, Any, Optional
+import time
+from typing import AsyncIterator, List, Dict, Any, Optional
 from dataclasses import dataclass
 from openai import AsyncOpenAI
 from loguru import logger
 
 from config import LLM_CONFIG
+from .tracing import record_llm_call
 
 
 @dataclass
@@ -85,14 +87,17 @@ class LLMClient:
 
             logger.debug(f"Calling LLM ({self.model_type}) with {len(messages)} messages")
 
+            started = time.perf_counter()
             response = await self.client.chat.completions.create(
                 model=self.model_name,
                 messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                extra_body=self._request_extra_body(kwargs),
                 **kwargs
             )
 
+            self._record_usage(response, started)
             content = response.choices[0].message.content
             logger.debug(f"LLM response length: {len(content or '')} chars")
             return content or ""
@@ -100,6 +105,77 @@ class LLMClient:
         except Exception as e:
             logger.error("LLM call failed: {}", self._error_details(e))
             raise
+
+    async def chat_stream(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        **kwargs
+    ) -> AsyncIterator[str]:
+        """Yield content deltas as the model generates them.
+
+        ``stream_options.include_usage`` is requested once and retried without
+        it, because some OpenAI-compatible gateways reject that field.
+        """
+        if not self.config.get("api_key"):
+            raise RuntimeError("MEDIX_LLM_API_KEY is not set")
+        temperature = self.temperature if temperature is None else temperature
+        max_tokens = self.max_tokens if max_tokens is None else max_tokens
+
+        extra_body = self._request_extra_body(kwargs)
+        params = {
+            "model": self.model_name,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+            **kwargs,
+        }
+        if extra_body:
+            params["extra_body"] = extra_body
+        started = time.perf_counter()
+        try:
+            stream = await self.client.chat.completions.create(
+                **params, stream_options={"include_usage": True}
+            )
+        except Exception as first_error:
+            logger.warning(
+                "Streaming call with usage reporting failed, retrying without it: {}",
+                self._error_details(first_error),
+            )
+            stream = await self.client.chat.completions.create(**params)
+
+        usage = None
+        async for chunk in stream:
+            chunk_usage = getattr(chunk, "usage", None)
+            if chunk_usage is not None:
+                usage = chunk_usage
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            delta = getattr(choices[0], "delta", None)
+            text = getattr(delta, "content", None) if delta is not None else None
+            if text:
+                yield text
+        self._record_usage(usage, started)
+
+    def _request_extra_body(self, kwargs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Merge provider-specific body fields, e.g. Qwen ``enable_thinking``."""
+        extra = dict(kwargs.pop("extra_body", None) or {})
+        thinking = self.config.get("enable_thinking")
+        if thinking is not None and "enable_thinking" not in extra:
+            extra["enable_thinking"] = bool(thinking)
+        return extra or None
+
+    def _record_usage(self, response: Any, started: float) -> None:
+        usage = getattr(response, "usage", None)
+        record_llm_call(
+            self.model_name,
+            int(getattr(usage, "prompt_tokens", 0) or 0) if usage is not None else 0,
+            int(getattr(usage, "completion_tokens", 0) or 0) if usage is not None else 0,
+            int((time.perf_counter() - started) * 1000),
+        )
 
     async def chat_with_retry(
         self,
@@ -177,6 +253,9 @@ class LLMClient:
                 "max_tokens": max_tokens,
                 **kwargs
             }
+            extra_body = self._request_extra_body(kwargs)
+            if extra_body:
+                request_params["extra_body"] = extra_body
 
             # 添加工具参数（如果提供）
             if tools:
@@ -184,7 +263,9 @@ class LLMClient:
                 if tool_choice != "auto":
                     request_params["tool_choice"] = tool_choice
 
+            started = time.perf_counter()
             response = await self.client.chat.completions.create(**request_params)
+            self._record_usage(response, started)
 
             # 解析响应
             message = response.choices[0].message

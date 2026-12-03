@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from evals.metrics import aggregate_scores, ndcg_at_k, observed_action, recall_at_k, reciprocal_rank, score_case
-from evals.run import compare_reports, score
+from evals.run import DEFAULT_MANIFEST, FALLBACK_MANIFEST, _load_manifest, compare_reports, score
 from evals.schema import EvalCase, load_cases
 
 
@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 class EvaluationSchemaTests(unittest.TestCase):
     def test_committed_dataset_is_valid_and_uses_manifest_ids(self):
         cases = load_cases(ROOT / "evals/datasets/medix_qa_bench_v0.1.jsonl")
-        manifest = json.loads((ROOT / "data/uploads/minibench-v0.1/manifest.json").read_text(encoding="utf-8"))
-        source_ids = {item["id"] for item in manifest["documents"]}
+        # CI has no downloaded corpus, so validation falls back to the committed index.
+        manifest_path = DEFAULT_MANIFEST if DEFAULT_MANIFEST.exists() else FALLBACK_MANIFEST
+        filename_to_id, _, _ = _load_manifest(manifest_path)
+        source_ids = set(filename_to_id.values())
         self.assertEqual(len(cases), 16)
         self.assertFalse({source for case in cases for source in case.gold_source_ids} - source_ids)
         self.assertEqual({case.expected_action for case in cases}, {"answer", "refuse", "urgent"})

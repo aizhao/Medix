@@ -12,10 +12,11 @@ import asyncio
 import os
 import uuid
 from datetime import datetime
-from typing import Dict, Any, Optional, List
+from typing import Awaitable, Callable, Dict, Any, Optional, List
 from loguru import logger
 
 from core import LLMClient
+from core.tracing import RequestTrace, activate_trace, deactivate_trace, trace_stage
 from .shared_context import SharedContext
 from .lead_agent import LeadAgent
 from .events import Event, EventType
@@ -109,6 +110,7 @@ class SwarmCoordinator:
         route: Any,
         agent_findings: Optional[List[Dict[str, Any]]] = None,
         force: bool = False,
+        event_sink: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Run MedRGAG as a stage in the unified graph, not as a top-level route."""
         route_data = route.to_dict() if hasattr(route, "to_dict") else dict(route or {})
@@ -124,6 +126,7 @@ class SwarmCoordinator:
                         question,
                         context,
                         agent_findings=agent_findings or [],
+                        event_sink=event_sink,
                     )
                 except TypeError:
                     # Compatibility for legacy workflow adapters and test doubles.
@@ -199,6 +202,20 @@ class SwarmCoordinator:
         except Exception as exc:
             logger.error(f"Failed to save to long-term memory: {exc}")
 
+    @staticmethod
+    async def _emit_event(
+        event_sink: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]],
+        name: str,
+        label: str,
+        status: str = "running",
+    ) -> None:
+        if event_sink is None:
+            return
+        try:
+            await event_sink(name, {"label": label, "status": status})
+        except Exception as exc:
+            logger.warning(f"Event emit failed ({name}): {exc}")
+
     async def process(
         self,
         question: str,
@@ -206,6 +223,44 @@ class SwarmCoordinator:
         session_id: Optional[str] = None,
         enable_swarm: Optional[bool] = None,
         user_id: str = "anonymous",
+        token_sink: Optional[Callable[[str], Awaitable[None]]] = None,
+        event_sink: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None,
+    ) -> Dict[str, Any]:
+        """Process a question and attach request-level timing/token trace.
+
+        ``token_sink`` receives streamed answer deltas during final synthesis;
+        ``event_sink`` receives (stage, payload) events while the pipeline runs.
+        """
+        trace = RequestTrace()
+        token = activate_trace(trace)
+        try:
+            result = await self._process_inner(
+                question=question,
+                context=context,
+                session_id=session_id,
+                enable_swarm=enable_swarm,
+                user_id=user_id,
+                token_sink=token_sink,
+                event_sink=event_sink,
+            )
+        finally:
+            deactivate_trace(token)
+        evidence_trace = result.get("evidence_trace")
+        if not isinstance(evidence_trace, dict):
+            evidence_trace = {}
+            result["evidence_trace"] = evidence_trace
+        evidence_trace["timings"] = trace.to_dict()
+        return result
+
+    async def _process_inner(
+        self,
+        question: str,
+        context: Optional[Dict[str, Any]] = None,
+        session_id: Optional[str] = None,
+        enable_swarm: Optional[bool] = None,
+        user_id: str = "anonymous",
+        token_sink: Optional[Callable[[str], Awaitable[None]]] = None,
+        event_sink: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
         """
         处理用户问题
@@ -274,7 +329,9 @@ class SwarmCoordinator:
 
         # Evidence routing is deterministic: factual medical requests cannot
         # skip retrieval merely because an Agent chose not to call a tool.
-        query_route = classify_query(question, enhanced_context)
+        await self._emit_event(event_sink, "routing", "分析问题并选择执行路径")
+        with trace_stage("routing", "问题路由与记忆检索"):
+            query_route = classify_query(question, enhanced_context)
         logger.info(f"Deterministic route: {query_route.route} ({query_route.reason})")
 
         refusal_factory = {
@@ -302,6 +359,7 @@ class SwarmCoordinator:
                 context=enhanced_context,
                 route=query_route,
                 force=True,
+                event_sink=event_sink,
             ) or {
                 "answer": "当前问题不需要证据检索。",
                 "citations": [],
@@ -320,7 +378,9 @@ class SwarmCoordinator:
         enhanced_context["route_policy"] = query_route.to_dict()
 
         # Step 1: LeadAgent 分解任务
-        assessment = await self.lead_agent.assess_and_decompose(question, enhanced_context)
+        await self._emit_event(event_sink, "decompose", "拆解问题并分配专业 Agent")
+        with trace_stage("decompose", "任务拆解"):
+            assessment = await self.lead_agent.assess_and_decompose(question, enhanced_context)
         subtasks = assessment.get("subtasks", [])
 
         logger.info(f"LeadAgent 分解任务：{len(subtasks)} 个")
@@ -348,6 +408,7 @@ class SwarmCoordinator:
                 question=question,
                 context=worker_context,
                 route=query_route,
+                event_sink=event_sink,
             )
             if evidence_result is not None:
                 worker_context["medrgag_evidence"] = evidence_result
@@ -356,11 +417,13 @@ class SwarmCoordinator:
                     agent.agent_id,
                     len(evidence_result.get("citations", [])),
                 )
-            result = await agent.process({
-                'question': question,
-                'context': worker_context,
-                'session_id': session_id
-            })
+            await self._emit_event(event_sink, "agent", f"调用 {agent.agent_id} 分析")
+            with trace_stage("agent", "单 Agent 分析"):
+                result = await agent.process({
+                    'question': question,
+                    'context': worker_context,
+                    'session_id': session_id
+                })
             final_answer = result.get('answer', '')
 
             if evidence_result is not None:
@@ -381,11 +444,14 @@ class SwarmCoordinator:
                 if gate_status == "refused":
                     result["answer"] = evidence_result.get("answer", final_answer)
                 else:
-                    result["answer"] = await self.lead_agent.synthesize_single_result(
-                        question=question,
-                        agent_result=result,
-                        evidence=evidence_result,
-                    )
+                    await self._emit_event(event_sink, "synthesis", "基于证据生成最终回答")
+                    with trace_stage("synthesis", "生成最终回答"):
+                        result["answer"] = await self.lead_agent.synthesize_single_result(
+                            question=question,
+                            agent_result=result,
+                            evidence=evidence_result,
+                            token_sink=token_sink,
+                        )
                 final_answer = result["answer"]
 
             result.update({
@@ -412,7 +478,9 @@ class SwarmCoordinator:
                 assessment=assessment,
                 session_id=session_id,
                 start_time=start_time,
-                user_id=user_id
+                user_id=user_id,
+                token_sink=token_sink,
+                event_sink=event_sink,
             )
             final_answer = result.get('answer', '')
 
@@ -470,7 +538,9 @@ class SwarmCoordinator:
         assessment: Dict[str, Any],
         session_id: str,
         start_time: datetime,
-        user_id: str = "anonymous"
+        user_id: str = "anonymous",
+        token_sink: Optional[Callable[[str], Awaitable[None]]] = None,
+        event_sink: Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
         """
         使用 Swarm 处理复杂问题
@@ -517,7 +587,11 @@ class SwarmCoordinator:
         # wait_for(gather(...)) 在超时时整体取消并丢失已完成 Agent 的结果。
         timeout_occurred = False
         worker_timeout = max(30.0, float(os.getenv("MEDIX_WORKER_TIMEOUT", "180")))
-        done, pending = await asyncio.wait(tasks, timeout=worker_timeout)
+        await self._emit_event(
+            event_sink, "workers", f"{len(subtasks)} 个专业 Agent 并行分析"
+        )
+        with trace_stage("workers", "多 Agent 并行执行"):
+            done, pending = await asyncio.wait(tasks, timeout=worker_timeout)
         for task in done:
             try:
                 task.result()
@@ -551,19 +625,24 @@ class SwarmCoordinator:
 
         # Step 3: LeadAgent 汇总结果
         # 即使超时，也尝试汇总已完成的部分结果
-        final_answer = await self.lead_agent.synthesize_results(
-            question=question,
-            shared_context=shared_context,
-            timeout_occurred=timeout_occurred,
-            evidence=evidence_result,
+        gate_status = (
+            (evidence_result or {})
+            .get("evidence_trace", {})
+            .get("evidence_gate", {})
+            .get("status")
         )
+        await self._emit_event(event_sink, "synthesis", "融合多 Agent 结果生成回答")
+        with trace_stage("synthesis", "生成最终回答"):
+            final_answer = await self.lead_agent.synthesize_results(
+                question=question,
+                shared_context=shared_context,
+                timeout_occurred=timeout_occurred,
+                evidence=evidence_result,
+                # A refused gate will replace this text, so never stream it.
+                token_sink=None if gate_status == "refused" else token_sink,
+            )
         # 证据门禁拒绝时，不能让 LeadAgent 用自由生成内容覆盖安全降级。
         if evidence_result:
-            gate_status = (
-                evidence_result.get("evidence_trace", {})
-                .get("evidence_gate", {})
-                .get("status")
-            )
             if gate_status == "refused":
                 final_answer = evidence_result.get("answer", final_answer)
 

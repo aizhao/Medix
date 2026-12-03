@@ -9,7 +9,7 @@ from backend.storage import SQLiteStore
 
 
 class FakeCoordinator:
-    async def process(self, question, context=None, session_id=None, enable_swarm=None, user_id="anonymous"):
+    async def process(self, question, context=None, session_id=None, enable_swarm=None, user_id="anonymous", token_sink=None, event_sink=None):
         return {
             "answer": f"已收到：{question}",
             "swarm_enabled": False,
@@ -42,7 +42,33 @@ class ApiTests(unittest.TestCase):
         response = self.client.post("/api/v1/chat/stream", json={"message": "流式测试"})
         self.assertEqual(response.status_code, 200)
         self.assertIn("event: accepted", response.text)
+        self.assertIn("event: answer", response.text)
         self.assertIn("event: completed", response.text)
+
+    def test_stream_forwards_stage_and_token_events(self):
+        class StreamingCoordinator:
+            async def process(self, question, context=None, session_id=None, enable_swarm=None, user_id="anonymous", token_sink=None, event_sink=None):
+                if event_sink is not None:
+                    await event_sink("routing", {"label": "分析问题", "status": "running"})
+                for piece in ["实时", "增量"]:
+                    if token_sink is not None:
+                        await token_sink(piece)
+                return {
+                    "answer": "实时增量",
+                    "swarm_enabled": False,
+                    "session_id": session_id,
+                    "evidence_trace": {"timings": {"total_ms": 12, "stages": [], "usage": {"calls": 0}}},
+                }
+
+        app.state.coordinator = StreamingCoordinator()
+        response = self.client.post("/api/v1/chat/stream", json={"message": "流式 token 测试"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('"text": "实时"', response.text)
+        self.assertIn('"text": "增量"', response.text)
+        self.assertIn('"name": "routing"', response.text)
+        # Streamed deltas are not replayed as a second full answer event.
+        self.assertNotIn('event: answer\n', response.text)
+        self.assertIn('"timings"', response.text)
 
     def test_upload_records_integrity_and_parse_chunks(self):
         content = f"P0 fixture {uuid.uuid4()}\n第二行".encode()

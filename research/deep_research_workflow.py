@@ -41,6 +41,10 @@ def get_knowledge_base():
     return _kb_instance
 
 
+def _env_flag(name: str) -> bool:
+    return str(os.getenv(name, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
 class DeepResearchWorkflow:
     """
     深度研究工作流
@@ -69,6 +73,10 @@ class DeepResearchWorkflow:
             use_knowledge_base: 是否使用 Milvus 知识库
         """
         self.llm_client = llm_client or LLMClient()
+        # Deployments without usable web egress can turn the search stage off;
+        # otherwise every query burns its retry budget and still returns nothing.
+        if _env_flag("MEDIX_DISABLE_WEB_SEARCH"):
+            use_web_search = False
         self.use_web_search = use_web_search
         self.use_knowledge_base = use_knowledge_base
         self.use_medrgag = use_medrgag

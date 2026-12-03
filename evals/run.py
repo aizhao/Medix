@@ -22,6 +22,9 @@ from .schema import EvalCase, load_cases
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET = ROOT / "evals" / "datasets" / "medix_qa_bench_v0.1.jsonl"
 DEFAULT_MANIFEST = ROOT / "data" / "uploads" / "minibench-v0.1" / "manifest.json"
+# The full manifest lives next to the (gitignored) corpus downloads. CI uses a
+# committed id/title/filename index so dataset validation needs no downloads.
+FALLBACK_MANIFEST = ROOT / "evals" / "datasets" / "corpus_manifest_v0.1.json"
 
 _RETRIEVAL_CONFIG_KEYS = (
     "MEDIX_EMBEDDING_MODEL",
@@ -47,6 +50,8 @@ def _config_snapshot() -> dict[str, str]:
 
 
 def _load_manifest(path: Path) -> tuple[dict[str, str], dict[str, str], str]:
+    if not path.exists() and path == DEFAULT_MANIFEST and FALLBACK_MANIFEST.exists():
+        path = FALLBACK_MANIFEST
     payload = json.loads(path.read_text(encoding="utf-8"))
     filename_to_id: dict[str, str] = {}
     title_to_id: dict[str, str] = {}

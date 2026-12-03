@@ -9,7 +9,7 @@ LeadAgent：任务分解和结果汇总
 """
 import uuid
 import re
-from typing import Dict, Any, List, Optional
+from typing import Awaitable, Callable, Dict, Any, List, Optional
 from loguru import logger
 
 from core.llm_client import LLMClient
@@ -321,6 +321,7 @@ class LeadAgent:
         shared_context: SharedContext,
         timeout_occurred: bool = False,
         evidence: Optional[Dict[str, Any]] = None,
+        token_sink: Optional[Callable[[str], Awaitable[None]]] = None,
     ) -> str:
         """
         汇总所有 Agent 的贡献，生成最终答案
@@ -429,9 +430,7 @@ class LeadAgent:
 """
 
         try:
-            response = await self.llm_client.chat([
-                {"role": "user", "content": synthesis_prompt}
-            ])
+            response = await self._generate_text(synthesis_prompt, token_sink)
 
             return self._normalize_final_answer(response)
 
@@ -444,6 +443,7 @@ class LeadAgent:
         question: str,
         agent_result: Dict[str, Any],
         evidence: Dict[str, Any],
+        token_sink: Optional[Callable[[str], Awaitable[None]]] = None,
     ) -> str:
         """Use MedRGAG evidence to generate the final answer for single-Agent mode."""
         prompt = f"""你是医疗系统的最终回答生成器。
@@ -473,7 +473,7 @@ MedRGAG 核验结果（优先依据）：
 8. 不要在正文中输出 `kb-*`、`web-*` 等内部来源 ID，来源会在独立证据栏展示。
 """
         try:
-            response = await self.llm_client.chat([{"role": "user", "content": prompt}])
+            response = await self._generate_text(prompt, token_sink)
             return self._normalize_final_answer(response)
         except Exception as exc:
             logger.error(f"Single-result synthesis error: {exc}")
@@ -481,3 +481,22 @@ MedRGAG 核验结果（优先依据）：
             return self._normalize_final_answer(
                 evidence.get("answer") or agent_result.get("answer", "")
             )
+
+    async def _generate_text(
+        self,
+        prompt: str,
+        token_sink: Optional[Callable[[str], Awaitable[None]]] = None,
+    ) -> str:
+        """Generate the user-visible answer, streaming tokens when a sink exists."""
+        messages = [{"role": "user", "content": prompt}]
+        if token_sink is None:
+            return await self.llm_client.chat(messages)
+        parts: List[str] = []
+        async for piece in self.llm_client.chat_stream(messages):
+            parts.append(piece)
+            try:
+                await token_sink(piece)
+            except Exception as exc:
+                logger.warning(f"token_sink rejected a delta, continuing without it: {exc}")
+                token_sink = None
+        return "".join(parts)
