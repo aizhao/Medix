@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional
 
 from loguru import logger
 
+from .offloading import OffloadStore
+
 
 @dataclass
 class ContextMessage:
@@ -32,7 +34,7 @@ class ContextManager:
         self.max_tokens = max_tokens
         self.system_prompt = system_prompt
         self.messages: List[ContextMessage] = []
-        self.offload_store: Dict[str, str] = {}
+        self.offload_store = OffloadStore()
 
     @staticmethod
     def estimate_tokens(text: str) -> int:
@@ -56,7 +58,7 @@ class ContextManager:
 
     def offload(self, message: ContextMessage) -> None:
         if message.key:
-            self.offload_store[message.key] = message.content
+            self.offload_store.put(message.key, message.content)
 
     def build(self) -> List[Dict[str, str]]:
         """组装消息列表：system 必留，其余在预算内按优先级保留"""
@@ -122,8 +124,8 @@ class ContextManager:
         return parts
 
     def restore(self, key: str) -> Optional[str]:
-        """从 offload_store 取回被卸载的内容"""
-        return self.offload_store.pop(key, None)
+        """从 offload_store 取回被卸载的内容（取回即移除）"""
+        return self.offload_store.get(key)
 
     def reset(self) -> None:
         self.messages.clear()
