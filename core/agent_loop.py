@@ -11,6 +11,7 @@ from loguru import logger
 
 from .state_manager import StateManager, TaskStatus
 from .llm_client import LLMResponse
+from config import AGENT_LOOP_CONFIG
 
 # Harness Engineering: 约束验证和自动修复
 try:
@@ -32,20 +33,24 @@ class AgentLoop:
     - 自动记录每轮的 user/assistant 消息
     """
 
-    def __init__(self, max_iterations: int = 10, short_term_memory: Optional[Any] = None, max_tool_calls: int = 2):
+    def __init__(self, max_iterations: int = 10, short_term_memory: Optional[Any] = None, max_tool_calls: Optional[int] = None):
         """
         初始化Agent循环引擎
 
         Args:
             max_iterations: 最大迭代次数（防止无限循环）
             short_term_memory: 短期记忆管理器（可选）
-            max_tool_calls: 最大 Skill 调用次数（硬性限制，默认2次）
+            max_tool_calls: 最大 Skill 调用次数（硬性限制；默认取
+                AGENT_LOOP_CONFIG，即环境变量 MEDIX_AGENT_MAX_TOOL_CALLS，默认 2）
         """
         self.max_iterations = max_iterations
-        self.max_tool_calls = max_tool_calls
+        self.max_tool_calls = (
+            max_tool_calls
+            if max_tool_calls is not None
+            else AGENT_LOOP_CONFIG["max_tool_calls"]
+        )
         self.state_manager = StateManager()
         self.short_term_memory = short_term_memory
-        self.tool_call_count = 0
 
         # Harness Engineering: 约束验证器和自动修复器
         self.validator = ConstraintValidator() if CONSTRAINTS_ENABLED else None
@@ -72,8 +77,8 @@ class AgentLoop:
             max_iterations=self.max_iterations
         )
 
-        # 重置计数
-        self.tool_call_count = 0
+        # 任务级局部计数：并发 run 之间互不影响
+        tool_call_count = 0
 
         logger.info(f"Starting Agent Loop for {agent.agent_id}, task_id={task_id}")
 
@@ -130,7 +135,7 @@ class AgentLoop:
                     # 情况1: LLM 返回 tool_calls，执行 Skills
                     if llm_response.has_tool_calls():
                         # 硬性限制：检查是否已达到最大调用次数
-                        if self.tool_call_count >= self.max_tool_calls:
+                        if tool_call_count >= self.max_tool_calls:
                             logger.warning(f"⚠️ 已达到最大 Skill 调用次数限制 ({self.max_tool_calls})，强制生成最终答案")
                             # 强制要求 LLM 提供最终答案
                             messages.append({
@@ -139,7 +144,7 @@ class AgentLoop:
                             })
                             continue
 
-                        logger.info(f"LLM requested {len(llm_response.tool_calls)} tool calls (当前已调用 {self.tool_call_count}/{self.max_tool_calls})")
+                        logger.info(f"LLM requested {len(llm_response.tool_calls)} tool calls (当前已调用 {tool_call_count}/{self.max_tool_calls})")
 
                         # 添加 assistant 消息（包含 tool_calls）
                         messages.append(self._create_assistant_message_with_tools(llm_response))
@@ -154,10 +159,26 @@ class AgentLoop:
                             )
 
                         # 执行每个 Skill 调用
+                        budget_exhausted = False
                         for tool_call in llm_response.tool_calls:
+                            # 每次执行前校验预算，防止单批调用超出上限
+                            if tool_call_count >= self.max_tool_calls:
+                                logger.warning(
+                                    f"⚠️ 工具 {tool_call.name} 因预算耗尽被跳过 ({tool_call_count}/{self.max_tool_calls})"
+                                )
+                                messages.append(
+                                    agent.llm_client.create_tool_message(
+                                        tool_call_id=tool_call.id,
+                                        tool_name=tool_call.name,
+                                        result={"error": "工具调用次数已达上限，本次调用未执行"}
+                                    )
+                                )
+                                budget_exhausted = True
+                                continue
+
                             # 增加计数
-                            self.tool_call_count += 1
-                            logger.debug(f"Executing: {tool_call.name}({tool_call.arguments}) - 第 {self.tool_call_count} 次调用")
+                            tool_call_count += 1
+                            logger.debug(f"Executing: {tool_call.name}({tool_call.arguments}) - 第 {tool_call_count} 次调用")
 
                             # Harness Engineering: 验证调用
                             if self.validator:
@@ -197,6 +218,13 @@ class AgentLoop:
                                     role="tool",
                                     content=f"{tool_call.name}: {result_summary}"
                                 )
+
+                        # 预算耗尽时强制 LLM 基于已有信息给出最终答复
+                        if budget_exhausted:
+                            messages.append({
+                                'role': 'user',
+                                'content': f'已完成 {self.max_tool_calls} 次信息检索。请基于已获取的信息提供最终答复。'
+                            })
 
                         # 继续下一轮循环
                         continue

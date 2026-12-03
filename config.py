@@ -32,3 +32,8 @@ LLM_CONFIG = {
 
 MEM0_CONFIG = {"api_key": os.getenv("MEM0_API_KEY", "")}
 
+# Agent Loop 默认运行预算；构造函数显式传参时优先于环境变量。
+AGENT_LOOP_CONFIG = {
+    "max_tool_calls": int(os.getenv("MEDIX_AGENT_MAX_TOOL_CALLS", "2")),
+}
+
