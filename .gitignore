@@ -64,6 +64,11 @@ evals/reports/
 .ruff_cache/
 .pyright/
 
+# 测试与示例代码（仅本地保留，不上传仓库）
+tests/
+examples/
+output/
+
 # 记忆数据
 /tmp/qdrant/
 .mem0/
