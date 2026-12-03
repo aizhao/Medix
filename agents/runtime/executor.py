@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from loguru import logger
 
 from .planner import TaskPlan, TaskStep, validate_plan
 from .scheduler import DependencyScheduler
+from .budget_manager import BudgetManager
 
 
 @dataclass
@@ -50,9 +51,10 @@ StepHandler = Callable[[TaskStep, Dict[str, Any]], Awaitable[Any]]
 class TaskExecutor:
     """按依赖拓扑执行计划步骤"""
 
-    def __init__(self, max_parallel: int = 4, fail_fast: bool = False):
+    def __init__(self, max_parallel: int = 4, fail_fast: bool = False, budget: Optional[BudgetManager] = None):
         self.scheduler = DependencyScheduler(max_parallel=max_parallel)
         self.fail_fast = fail_fast
+        self.budget = budget
 
     async def execute(self, plan: TaskPlan, handler: StepHandler) -> ExecutionReport:
         """执行计划。结构非法抛 ValueError；步骤异常被捕获并写入报告。"""
@@ -63,6 +65,18 @@ class TaskExecutor:
         report = ExecutionReport(task_id=plan.task_id)
         blocked: Set[str] = set()
         for batch in self.scheduler.build_batches(plan):
+            if self.budget is not None:
+                self.budget.refresh_time()
+                if self.budget.exhausted:
+                    report.aborted = True
+                    for step in plan.steps:
+                        if step.id not in report.results:
+                            report.results[step.id] = StepResult(
+                                step_id=step.id, success=False, skipped=True,
+                                error=f"预算耗尽: {', '.join(self.budget.exhausted_names())}",
+                            )
+                            report.skipped.append(step.id)
+                    break
             await asyncio.gather(
                 *[self._run_step(step, handler, blocked, report) for step in batch]
             )
