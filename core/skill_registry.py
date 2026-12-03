@@ -116,7 +116,11 @@ class SkillRegistry:
 
         try:
             if skill.get('lazy') and not skill.get('resolved'):
-                function = skill['function']()
+                factory = skill['function']
+                if inspect.iscoroutinefunction(factory):
+                    function = await factory()
+                else:
+                    function = factory()
                 skill['function'] = function
                 skill['is_async'] = inspect.iscoroutinefunction(function)
                 skill['resolved'] = True
