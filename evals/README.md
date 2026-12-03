@@ -158,7 +158,7 @@ It deliberately avoids downloading full PubMed, MedCorp, PMC, or DailyMed releas
 ## Build the 45-document corpus
 
 ```bash
-conda run -n medix-swarm python scripts/build_minibench_corpus.py --register
+conda run -n medix-swarm python knowledge/scripts/build_minibench_corpus.py --register
 ```
 
 The command is resumable. Files are stored under `data/uploads/minibench-v0.1/`,
@@ -184,7 +184,7 @@ been verified. PMC article licenses are checked per article and saved in the man
 ## Verify without network access
 
 ```bash
-conda run -n medix-swarm python scripts/build_minibench_corpus.py --verify-only
+conda run -n medix-swarm python knowledge/scripts/build_minibench_corpus.py --verify-only
 ```
 
 Verification checks every file against its recorded SHA-256, detects duplicate

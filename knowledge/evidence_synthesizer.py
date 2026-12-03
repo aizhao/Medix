@@ -9,8 +9,8 @@ from datetime import datetime
 from loguru import logger
 
 from core import LLMClient
-from research.web_search import SearchResult
-from research.medrgag import EvidenceDocument
+from knowledge.web_search import SearchResult
+from knowledge.medrgag import EvidenceDocument
 
 
 @dataclass

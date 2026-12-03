@@ -16,7 +16,7 @@ from config import AGENT_LOOP_CONFIG, CONSTRAINT_CONFIG
 # Harness Engineering: 约束验证和自动修复
 try:
     from constraints import ConstraintValidator
-    from validation import AutoFixer
+    from constraints import AutoFixer
     CONSTRAINTS_ENABLED = True
 except ImportError:
     logger.warning("Constraints module not found, running without constraint validation")

@@ -13,7 +13,7 @@ from loguru import logger
 project_root = Path(__file__).parent
 sys.path.insert(0, str(project_root))
 
-from swarm import process_with_swarm
+from agents import process_with_swarm
 
 
 def setup_logger(verbose: bool = False):

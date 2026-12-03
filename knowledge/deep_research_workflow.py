@@ -9,10 +9,10 @@ import asyncio
 import os
 
 from core import LLMClient
-from research.web_search import WebSearchTool, SearchResult
+from knowledge.web_search import WebSearchTool, SearchResult
 from knowledge.milvus_kb import MedicalKnowledgeBase
-from research.evidence_synthesizer import EvidenceSynthesizer, ResearchReport
-from research.medrgag import (
+from knowledge.evidence_synthesizer import EvidenceSynthesizer, ResearchReport
+from knowledge.medrgag import (
     EvidenceDocument,
     MedRGAGPipeline,
     evidence_from_kb,

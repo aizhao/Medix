@@ -18,7 +18,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 
-from swarm import SwarmCoordinator
+from agents import SwarmCoordinator
 
 from .schemas import ChatRequest, ChatResponse, SessionMessage, SessionResponse
 from .storage import SQLiteStore

@@ -23,7 +23,7 @@ from .events import Event, EventType
 from agents import ConsultationAgent, DiagnosticAgent, ResearchAgent
 from memory import SessionSummaryManager, SessionSummary, SQLiteShortTermMemory, LongTermMemory
 from backend.storage import SQLiteStore
-from research.query_router import (
+from knowledge.query_router import (
     classify_query,
     urgent_response,
     safety_refusal_response,
@@ -98,7 +98,7 @@ class SwarmCoordinator:
     def _get_evidence_workflow(self):
         """Lazily load embeddings and retrieval components on first medical query."""
         if self._evidence_workflow is None:
-            from research.trusted_qa import EvidenceFirstMedicalWorkflow
+            from knowledge.trusted_qa import EvidenceFirstMedicalWorkflow
 
             self._evidence_workflow = EvidenceFirstMedicalWorkflow(llm_client=self.llm_client)
         return self._evidence_workflow

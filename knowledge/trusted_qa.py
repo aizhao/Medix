@@ -10,8 +10,8 @@ from loguru import logger
 
 from core import LLMClient
 from core.tracing import trace_stage
-from research.deep_research_workflow import DeepResearchWorkflow
-from research.evidence_synthesizer import ResearchReport
+from knowledge.deep_research_workflow import DeepResearchWorkflow
+from knowledge.evidence_synthesizer import ResearchReport
 
 
 _CITATION = re.compile(r"\[((?:kb|web)-[A-Za-z0-9_-]+)\]")

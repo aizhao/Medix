@@ -32,7 +32,7 @@ async def deep_research(query: str, max_iterations: int = 2) -> Dict[str, Any]:
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
 
-    from research.deep_research_workflow import DeepResearchWorkflow
+    from knowledge.deep_research_workflow import DeepResearchWorkflow
 
     workflow = DeepResearchWorkflow()
 

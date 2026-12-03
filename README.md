@@ -148,7 +148,7 @@ docker compose up --build
 也可以使用启动脚本；当 `.env` 不存在时，它会先生成配置文件并提示补充密钥：
 
 ```bash
-./scripts/start.sh
+./start.sh
 ```
 
 ### 方式二：本地运行
@@ -352,14 +352,11 @@ flowchart TD
 | 模块 | 职责 |
 |---|---|
 | `backend/` | REST/SSE、知识库任务、文件服务、SQLite 持久化 |
-| `swarm/` | 查询上下文、LeadAgent、Worker 并发、结果聚合 |
-| `agents/` | 三类专业 Agent 与统一 Skill 注册 |
+| `agents/` | 三类专业 Agent、LeadAgent、Swarm 协作与 Deep Agent Runtime |
 | `.claude/skills/` | 可自动发现、转成 function calling 的医学工具 |
-| `research/` | 路由、网络搜索、MedRGAG、证据综合与 Evidence Gate |
-| `knowledge/` | 多格式解析、语义切片、Embedding 和 Milvus Lite |
+| `knowledge/` | 解析检索、网络搜索、MedRGAG、证据综合与 Evidence Gate |
 | `memory/` | SQLite 短期上下文、可选 Mem0、摘要与熵管理 |
-| `constraints/` | Agent 能力、禁用行为和 Swarm 运行约束 |
-| `validation/` | 输出修复与安全提示补全 |
+| `constraints/` | Agent 能力约束、禁用行为与输出自动修复 |
 | `frontend/` | Vue 3 聊天、证据和知识库工作台 |
 
 ## 医学问答工作流
@@ -392,7 +389,7 @@ flowchart LR
 
 ## MedRGAG、KGCC 与 KADS
 
-实现位于 `research/medrgag.py`，KGCC 顺序与项目所参考论文的方法保持一致：
+实现位于 `knowledge/medrgag.py`，KGCC 顺序与项目所参考论文的方法保持一致：
 
 ```mermaid
 flowchart TD
@@ -434,7 +431,7 @@ LLM 阶段失败时，摘要和 KADS 均有确定性降级策略；降级信息�
 下载并登记到 SQLite：
 
 ```bash
-python scripts/build_minibench_corpus.py --register
+python knowledge/scripts/build_minibench_corpus.py --register
 ```
 
 脚本支持断点续传，记录 URL、出版机构、许可、外部 ID、下载时间、文件大小与 SHA-256。登记后保持 `uploaded`，需要在知识库 UI 中显式解析和向量化。
@@ -442,7 +439,7 @@ python scripts/build_minibench_corpus.py --register
 离线校验已下载快照：
 
 ```bash
-python scripts/build_minibench_corpus.py --verify-only
+python knowledge/scripts/build_minibench_corpus.py --verify-only
 ```
 
 MiniBench 现配套 `medix_qa_bench_v0.1`：16 条人工核验种子题覆盖 FDA、NHC、WHO 的可回答问题、证据不足拒答和急症分流。评测 runner 可冻结 API 原始响应，并输出 reranker Recall@K/MRR/nDCG、KADS 最终证据 Recall@K、引用有效性、金标准来源精确率/召回率、动作准确率和拒答 precision/recall/F1。可选 DeepEval 4.3.1 进一步评估 Answer Relevancy、Faithfulness 与 Contextual Precision/Recall/Relevancy。
@@ -474,27 +471,24 @@ MiniBench 现配套 `medix_qa_bench_v0.1`：16 条人工核验种子题覆盖 FD
 ```text
 medix-agent-swarm/
 ├── .claude/skills/            # 9 个可自动发现的医学 Skill
-├── agents/                    # Consultation、Diagnostic、Research Worker
+├── agents/                    # 三类 Worker、LeadAgent、Swarm 协作
+│   └── runtime/               # Deep Agent Runtime（Planner 等）
 ├── backend/                   # FastAPI、Pydantic Schema、SQLiteStore
-├── constraints/               # Agent 与 Swarm 运行约束
+├── constraints/               # 运行约束校验与输出自动修复
 ├── core/                      # LLMClient、AgentLoop、SkillRegistry
 ├── evals/                     # 固定问答集、确定性指标、DeepEval 适配与报告 runner
 ├── frontend/                  # Vue 3 产品化工作台
-├── knowledge/
+├── knowledge/                 # 知识库、MedRGAG、Evidence Gate 与深度研究
 │   ├── parser/                # PDF、Word、Excel、Text 解析器
-│   ├── scripts/               # 本地批量导入
+│   ├── scripts/               # 本地批量导入与 MiniBench 构建
 │   ├── chunking.py            # token 安全的语义切分
 │   └── milvus_kb.py           # Embedding 与 Milvus Lite
 ├── memory/                    # SQLite 上下文、Mem0 与熵管理
-├── research/                  # Web Search、MedRGAG、Evidence Gate
-├── scripts/                   # 一键启动与 MiniBench 构建
-├── swarm/                     # LeadAgent、Coordinator、SharedContext
-├── tests/                     # API、切分、RAG、门禁和语料测试
-├── validation/                # 输出自动修复
 ├── config.py                  # 环境变量配置入口
 ├── docker-compose.yml
 ├── Dockerfile
-└── main.py                    # CLI 入口
+├── main.py                    # CLI 入口
+└── start.sh                   # 一键启动脚本
 ```
 
 ## 配置说明
