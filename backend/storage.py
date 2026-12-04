@@ -30,6 +30,16 @@ class SQLiteStore:
     def _init_schema(self) -> None:
         with self._lock, self._connect() as db:
             db.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user',
+                disabled INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '新会话',
                 owner_id TEXT NOT NULL DEFAULT 'anonymous',
@@ -201,6 +211,61 @@ class SQLiteStore:
         except json.JSONDecodeError:
             data["metadata"] = {}
         return data
+
+    @staticmethod
+    def _user_dict(row: Optional[sqlite3.Row], include_hash: bool = False) -> Optional[Dict[str, Any]]:
+        if row is None:
+            return None
+        data = dict(row)
+        data["disabled"] = bool(data.get("disabled"))
+        if not include_hash:
+            data.pop("password_hash", None)
+        return data
+
+    def count_users(self) -> int:
+        with self._connect() as db:
+            return int(db.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+    def create_user(self, username: str, password_hash: str, role: Optional[str] = None) -> Dict[str, Any]:
+        """Create a user; when role is omitted the first account becomes admin."""
+        import uuid
+
+        now, user_id = self._now(), str(uuid.uuid4())
+        with self._lock, self._connect() as db:
+            # BEGIN IMMEDIATE keeps the bootstrap-role decision atomic when two
+            # registrations arrive at an empty database at the same time.
+            db.execute("BEGIN IMMEDIATE")
+            if role is None:
+                role = "admin" if int(db.execute("SELECT COUNT(*) FROM users").fetchone()[0]) == 0 else "user"
+            db.execute(
+                "INSERT INTO users(id,username,password_hash,role,disabled,created_at,updated_at) VALUES(?,?,?,?,0,?,?)",
+                (user_id, str(username), str(password_hash), str(role), now, now),
+            )
+            row = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            return self._user_dict(row, include_hash=True)
+
+    def get_user_by_username(self, username: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM users WHERE username=?", (str(username),)).fetchone()
+            return self._user_dict(row, include_hash=True)
+
+    def get_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM users WHERE id=?", (str(user_id),)).fetchone()
+            return self._user_dict(row)
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM users ORDER BY created_at, id").fetchall()
+            return [self._user_dict(row) for row in rows]
+
+    def update_user_password(self, user_id: str, password_hash: str) -> bool:
+        with self._lock, self._connect() as db:
+            cursor = db.execute(
+                "UPDATE users SET password_hash=?, updated_at=? WHERE id=?",
+                (str(password_hash), self._now(), str(user_id)),
+            )
+            return cursor.rowcount > 0
 
     def get_messages(self, session_id: str) -> Optional[List[Dict[str, Any]]]:
         with self._connect() as db:

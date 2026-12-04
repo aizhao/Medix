@@ -78,6 +78,7 @@ MediX 是一个 Python、FastAPI 与 Vue 3 构建的医学 AI 应用。它将急
 
 ### 产品化 Web 工作台
 
+- 账号体系：用户名+密码注册登录、PBKDF2 哈希、JWT、管理员重置密码与登录失败限流。
 - SSE 工作流状态、增量答案呈现、停止请求和 Markdown 渲染。
 - 会话创建、搜索、重命名、删除与历史回答证据回看。
 - 引用侧栏与来源详情弹窗；本地引用可定位到持久化 chunk，并打开原文件。
@@ -268,6 +269,28 @@ stateDiagram-v2
 | `parse_failed` / `index_failed` | 100% | 错误码与错误信息已持久化 |
 
 ## API 使用
+
+### 注册与登录
+
+首个注册账号自动成为管理员，其余账号为普通用户。密码使用 PBKDF2-SHA256 存储，接口返回 HS256 JWT。
+
+```bash
+# 注册（响应中的 token 用于后续 Authorization: Bearer <token>）
+curl -X POST http://localhost:8000/api/v1/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"demo","password":"demo-pass-123"}'
+
+# 登录
+curl -X POST http://localhost:8000/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"demo","password":"demo-pass-123"}'
+
+# 当前用户 / 管理员查看用户
+curl http://localhost:8000/api/v1/auth/me -H 'Authorization: Bearer <token>'
+curl http://localhost:8000/api/v1/auth/users -H 'Authorization: Bearer <admin-token>'
+```
+
+连续 5 次登录失败后，同一 IP 与用户名组合会被锁定 5 分钟。
 
 ### 非流式问答
 
@@ -522,6 +545,8 @@ medix-agent-swarm/
 | `MEDIX_LLM_TEMPERATURE` | 否 | `0.7` | 普通生成温度；核验阶段代码内使用低温 |
 | `MEDIX_LLM_MAX_TOKENS` | 否 | `8192` | 单次模型输出上限 |
 | `MEM0_API_KEY` | 否 | 空 | 未设置时关闭跨会话语义记忆 |
+| `MEDIX_JWT_SECRET` | 生产必需 | 空 | JWT 签名密钥；留空时开发环境生成 `data/.secrets/jwt_secret` |
+| `MEDIX_JWT_TTL_HOURS` | 否 | `168` | 登录令牌有效期（小时） |
 | `MEDIX_DB_PATH` | 否 | `data/medix.db` | SQLite 文件路径 |
 | `MEDIX_REDIS_URL` | 否 | `redis://localhost:6379/0` | 预留 Redis 地址；当前主 API 尚未读取该变量 |
 | `MEDIX_CORS_ORIGINS` | 否 | 空（仅同源） | 逗号分隔的允许跨域来源；留空不启用 CORS |

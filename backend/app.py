@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from agents import SwarmCoordinator
 
+from .auth import router as auth_router
 from .schemas import ChatRequest, ChatResponse, SessionMessage, SessionResponse
 from .storage import SQLiteStore
 from .workspace_api import record_chat_trace, router as workspace_router
@@ -64,6 +65,7 @@ if _CORS_ORIGINS:
     )
 
 app.include_router(workspace_router)
+app.include_router(auth_router)
 
 
 @app.on_event("startup")
