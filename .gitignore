@@ -18,6 +18,8 @@ data/eval_corpus/
 data/uploads/
 data/workspace/
 data/.secrets/
+data/cassettes/
+data/checkpoints/
 *.db
 *.sqlite
 *.sqlite3

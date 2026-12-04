@@ -94,6 +94,7 @@ MediX 是一个 Python、FastAPI 与 Vue 3 构建的医学 AI 应用。它将急
 ### 任务导向智能体基础设施
 
 - 任务运行器：一条消息即一个任务，状态机（排队/运行/暂停/等待审批/完成/失败/取消/中断）、步骤、带序号事件与交付物四表持久化；TaskRunner 经 Runtime DAG 执行，按任务预算记账，超限降级交付，取消在步骤边界生效。
+- 录制回放：LLM 交换按请求哈希落盘 JSONL，任务步骤结果按任务 ID 落盘；`replay` 模式不联网、不调模型，用于离线演示与稳定回归。
 - Deep Agent Runtime：LLM 生成结构化 DAG 计划（确定性校验依赖与无环、失败带反馈重试），按拓扑批次并发执行，联合 token/工具/时间预算，JSON Checkpoint 断点恢复。
 - 上下文工程：token 预算管理、优先级排序、最新用户消息固定、头尾抽取压缩、字符 2-gram 相似去重与 LRU 工具结果卸载。
 - Skill 渐进式加载与 MCP 网关：Skill 首次调用时才解析工厂，工具白名单缓存；MCP 服务经 HTTP JSON-RPC 接入并转成 OpenAI tools 格式。
@@ -574,6 +575,10 @@ medix-agent-swarm/
 | `MEDIX_TASK_RUNNER` | 否 | `1` | 进程内任务执行器开关；`0` 仅保留任务 API |
 | `MEDIX_TASK_PARALLEL` | 否 | `1` | 单个任务计划步骤的最大并发数 |
 | `MEDIX_TASK_RESUME` | 否 | `1` | 启动时自动续跑排队/中断任务；`0` 仅标记中断等待手动重跑 |
+| `MEDIX_CASSETTE_MODE` | 否 | `off` | LLM 交换录像模式：`off`/`record`/`replay`；回放不联网 |
+| `MEDIX_TASK_CASSETTE` | 否 | `off` | 任务级步骤录像模式：`off`/`record`/`replay` |
+| `MEDIX_CASSETTE_DIR` | 否 | `data/cassettes` | 录像目录；LLM 交换为 `<name>.jsonl`，任务为 `tasks/<id>.json` |
+| `MEDIX_CASSETTE_NAME` | 否 | `default` | LLM 录像文件名，用于区分不同录制批次 |
 | `MEDIX_DB_PATH` | 否 | `data/medix.db` | SQLite 文件路径 |
 | `MEDIX_REDIS_URL` | 否 | `redis://localhost:6379/0` | 预留 Redis 地址；当前主 API 尚未读取该变量 |
 | `MEDIX_CORS_ORIGINS` | 否 | 空（仅同源） | 逗号分隔的允许跨域来源；留空不启用 CORS |

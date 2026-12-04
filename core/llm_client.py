@@ -12,6 +12,7 @@ from openai import AsyncOpenAI
 from loguru import logger
 
 from config import LLM_CONFIG
+from .cassette import mode as cassette_mode, record_exchange, replay_exchange
 from .tracing import record_llm_call
 
 
@@ -80,10 +81,17 @@ class LLMClient:
             模型返回的文本
         """
         try:
-            if not self.config.get("api_key"):
-                raise RuntimeError("MEDIX_LLM_API_KEY is not set")
             temperature = self.temperature if temperature is None else temperature
             max_tokens = self.max_tokens if max_tokens is None else max_tokens
+            request = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens, "kwargs": dict(kwargs)}
+            replaying = cassette_mode() == "replay"
+            if replaying:
+                cached = replay_exchange("chat", request)
+                if cached is None:
+                    raise RuntimeError("回放模式缺少对应的 LLM 响应，请先录制该请求")
+                return str(cached)
+            if not self.config.get("api_key"):
+                raise RuntimeError("MEDIX_LLM_API_KEY is not set")
 
             logger.debug(f"Calling LLM ({self.model_type}) with {len(messages)} messages")
 
@@ -100,6 +108,8 @@ class LLMClient:
             self._record_usage(response, started)
             content = response.choices[0].message.content
             logger.debug(f"LLM response length: {len(content or '')} chars")
+            if cassette_mode() == "record":
+                record_exchange("chat", request, content or "")
             return content or ""
 
         except Exception as e:
@@ -118,10 +128,17 @@ class LLMClient:
         ``stream_options.include_usage`` is requested once and retried without
         it, because some OpenAI-compatible gateways reject that field.
         """
-        if not self.config.get("api_key"):
+        if not self.config.get("api_key") and cassette_mode() != "replay":
             raise RuntimeError("MEDIX_LLM_API_KEY is not set")
         temperature = self.temperature if temperature is None else temperature
         max_tokens = self.max_tokens if max_tokens is None else max_tokens
+        request = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens, "stream": True, "kwargs": dict(kwargs)}
+        if cassette_mode() == "replay":
+            cached = replay_exchange("stream", request)
+            if cached is None:
+                raise RuntimeError("回放模式缺少对应的流式响应，请先录制该请求")
+            yield str(cached)
+            return
 
         extra_body = self._request_extra_body(kwargs)
         params = {
@@ -147,6 +164,7 @@ class LLMClient:
             stream = await self.client.chat.completions.create(**params)
 
         usage = None
+        parts: List[str] = []
         async for chunk in stream:
             chunk_usage = getattr(chunk, "usage", None)
             if chunk_usage is not None:
@@ -157,8 +175,11 @@ class LLMClient:
             delta = getattr(choices[0], "delta", None)
             text = getattr(delta, "content", None) if delta is not None else None
             if text:
+                parts.append(text)
                 yield text
         self._record_usage(usage, started)
+        if cassette_mode() == "record":
+            record_exchange("stream", request, "".join(parts))
 
     def _request_extra_body(self, kwargs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Merge provider-specific body fields, e.g. Qwen ``enable_thinking``."""
@@ -238,8 +259,6 @@ class LLMClient:
             LLMResponse 对象
         """
         try:
-            if not self.config.get("api_key"):
-                raise RuntimeError("MEDIX_LLM_API_KEY is not set")
             temperature = self.temperature if temperature is None else temperature
             max_tokens = self.max_tokens if max_tokens is None else max_tokens
 
@@ -253,15 +272,24 @@ class LLMClient:
                 "max_tokens": max_tokens,
                 **kwargs
             }
-            extra_body = self._request_extra_body(kwargs)
-            if extra_body:
-                request_params["extra_body"] = extra_body
-
-            # 添加工具参数（如果提供）
             if tools:
                 request_params["tools"] = tools
                 if tool_choice != "auto":
                     request_params["tool_choice"] = tool_choice
+            if cassette_mode() == "replay":
+                cached = replay_exchange("tools", request_params)
+                if cached is None:
+                    raise RuntimeError("回放模式缺少对应的工具调用响应，请先录制该请求")
+                tool_calls = [
+                    ToolCall(id=str(item.get("id")), name=str(item.get("name")), arguments=dict(item.get("arguments") or {}))
+                    for item in (cached.get("tool_calls") or [])
+                ]
+                return LLMResponse(content=cached.get("content"), tool_calls=tool_calls, finish_reason=str(cached.get("finish_reason") or "stop"))
+            if not self.config.get("api_key"):
+                raise RuntimeError("MEDIX_LLM_API_KEY is not set")
+            extra_body = self._request_extra_body(kwargs)
+            if extra_body:
+                request_params["extra_body"] = extra_body
 
             started = time.perf_counter()
             response = await self.client.chat.completions.create(**request_params)
@@ -282,6 +310,12 @@ class LLMClient:
                     ))
                 logger.debug(f"LLM requested {len(tool_calls)} tool calls")
 
+            if cassette_mode() == "record":
+                record_exchange("tools", request_params, {
+                    "content": message.content,
+                    "finish_reason": finish_reason,
+                    "tool_calls": [{"id": tc.id, "name": tc.name, "arguments": tc.arguments} for tc in tool_calls],
+                })
             return LLMResponse(
                 content=message.content,
                 tool_calls=tool_calls,

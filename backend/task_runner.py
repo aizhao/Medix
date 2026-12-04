@@ -9,6 +9,7 @@ The runner owns the lifecycle of a task in the API process:
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -19,6 +20,7 @@ from agents.runtime.budget_manager import BudgetManager
 from agents.runtime.checkpoint import CheckpointStore
 from agents.runtime.executor import ExecutionReport, TaskExecutor
 from agents.runtime.planner import TaskPlan, TaskStep, validate_plan
+from core.cassette import TaskCassette
 
 from .storage import SQLiteStore
 
@@ -38,11 +40,13 @@ class TaskRunner:
         coordinator_provider: CoordinatorProvider,
         checkpoint_dir: str = "data/checkpoints",
         max_parallel: int = 1,
+        cassette_dir: Optional[str] = None,
     ):
         self.store = store
         self.coordinator_provider = coordinator_provider
         self.checkpoint_dir = str(checkpoint_dir)
         self.max_parallel = max(1, int(max_parallel))
+        self.cassette = TaskCassette(cassette_dir or os.getenv("MEDIX_CASSETTE_DIR", "data/cassettes"))
         self._running: Dict[str, asyncio.Task] = {}
 
     def submit(self, task_id: str) -> None:
@@ -64,8 +68,9 @@ class TaskRunner:
             task.cancel()
 
     def reset(self, task_id: str) -> None:
-        """Drop the checkpoint so a rerun starts from a clean plan."""
+        """Drop the checkpoint and recorded steps so a rerun starts clean."""
         CheckpointStore(self.checkpoint_dir).delete(task_id)
+        self.cassette.delete(task_id)
         self.cancel_local(task_id)
 
     def resume_pending(self, limit: int = 200) -> int:
@@ -171,15 +176,25 @@ class TaskRunner:
             self._emit(task_id, "step_started", {"step_id": row["id"], "plan_step": step.id, "name": row["name"]})
             started = time.perf_counter()
             try:
-                result = await self.coordinator_provider().process(
-                    question=step.task,
-                    context={"task_id": task_id, "mode": task["mode"], "plan_step": step.id, "upstream": inputs, "user_notes": notes},
-                    session_id=task.get("session_id") or None,
-                    enable_swarm=str(task["mode"]) != "quick",
-                    user_id=str(task["owner_id"]),
-                    token_sink=token_sink,
-                    event_sink=event_sink,
-                )
+                if self.cassette.mode == "replay":
+                    cached = self.cassette.load_step(task_id, step.id)
+                    if cached is None:
+                        raise RuntimeError(f"回放缺少步骤 {step.id} 的录制结果")
+                    result = dict(cached)
+                    if result.get("answer"):
+                        await token_sink(str(result["answer"]))
+                else:
+                    result = await self.coordinator_provider().process(
+                        question=step.task,
+                        context={"task_id": task_id, "mode": task["mode"], "plan_step": step.id, "upstream": inputs, "user_notes": notes},
+                        session_id=task.get("session_id") or None,
+                        enable_swarm=str(task["mode"]) != "quick",
+                        user_id=str(task["owner_id"]),
+                        token_sink=token_sink,
+                        event_sink=event_sink,
+                    )
+                    if self.cassette.mode == "record" and isinstance(result, dict):
+                        self.cassette.save_step(task_id, step.id, result)
             except asyncio.CancelledError:
                 self.store.update_task_step(row["id"], status="failed", error="任务已取消")
                 raise
