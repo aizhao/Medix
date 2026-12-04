@@ -288,7 +288,19 @@ class TaskRunner:
                 str(task["session_id"]), "assistant", str(result.get("answer") or ""), owner_id=str(task["owner_id"]),
                 metadata={"source": "task_response", "task_id": task_id, "mode": task["mode"], "degraded": bool(result.get("degraded"))},
             )
-        self._emit(task_id, "task_completed", {"degraded": bool(result.get("degraded"))})
+        self._emit(task_id, "task_completed", {
+            "degraded": bool(result.get("degraded")),
+            "answer": str(result.get("answer") or ""),
+            "citations": list(result.get("citations") or []),
+            "evidence_gate": result.get("evidence_gate"),
+            "evidence_trace": result.get("evidence_trace"),
+            "evidence_level": result.get("evidence_level"),
+            "confidence": result.get("confidence"),
+            "suggestions": list(result.get("suggestions") or []),
+            "warnings": list(result.get("warnings") or []),
+            "agents_involved": list(result.get("agents_involved") or []),
+            "used_tools": used_tools,
+        })
 
     def _build_deliverables(self, task: Dict[str, Any], result: Dict[str, Any]):
         """Write research deliverables and return (artifact payloads, warnings).
@@ -333,7 +345,7 @@ class TaskRunner:
             "used_tools": used_tools,
             "budget": budget.snapshot(),
         }
-        for key in ("evidence_gate", "conflicts", "evidence_level", "confidence"):
+        for key in ("evidence_gate", "conflicts", "evidence_level", "confidence", "evidence_trace", "suggestions"):
             if key in last:
                 result[key] = last[key]
         return result

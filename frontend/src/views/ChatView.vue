@@ -20,6 +20,7 @@ const trace = ref({})
 const suggestions = ref([])
 const selectedCitation = ref(null)
 const abortController = ref(null)
+const activeTask = ref(null)
 const messageList = ref(null)
 const followStream = ref(true)
 
@@ -107,14 +108,21 @@ async function sendMessage() {
   const pending = messages.value[messages.value.length - 1]
   pending.steps = ['已提交问题']
   let completed = false
+  let taskId = null
+  const startedAt = Date.now()
   input.value = ''
   try {
-    const response = await apiFetch('/api/v1/chat/stream', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, session_id: sessions.currentId }),
-      signal: abortController.value.signal,
+    const sessionId = sessions.currentId || (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}${Math.random()}`)
+    if (!sessions.currentId) sessions.setCurrentSilently(sessionId)
+    const task = await api('/api/v1/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, mode: 'quick', session_id: sessionId }),
     })
-    if (!response.ok) throw new Error('流式接口请求失败')
+    taskId = task.id
+    activeTask.value = taskId
+    const response = await apiFetch(`/api/v1/tasks/${taskId}/stream`, { signal: abortController.value.signal })
+    if (!response.ok) throw new Error('任务事件流请求失败')
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
@@ -128,20 +136,33 @@ async function sendMessage() {
         const dataText = raw.match(/^data: (.+)$/m)?.[1]
         if (!dataText) continue
         const data = JSON.parse(dataText)
-        if (event === 'accepted') sessions.setCurrentSilently(data.session_id)
-        if (event === 'stage') { pending.meta = data.label; if (data.label && pending.steps.at(-1) !== data.label) pending.steps.push(data.label) }
+        if (event === 'stage') {
+          const label = data.label || data.stage || data.name
+          pending.meta = label
+          if (label && pending.steps.at(-1) !== label) pending.steps.push(label)
+        }
+        if (event === 'step_started' && data.name) {
+          pending.meta = data.name
+          if (pending.steps.at(-1) !== data.name) pending.steps.push(data.name)
+        }
         if (event === 'answer_delta') pending.content = (pending.content === '正在启动证据检索…' ? '' : pending.content) + data.text
-        if (event === 'answer') pending.content = data.text
-        if (event === 'completed') {
+        if (event === 'task_completed') {
           completed = true
-          pending.content = data.answer
-          pending.meta = `${data.mode} · ${data.latency_ms} ms`
+          pending.content = data.answer || '任务未产出可用回答。'
+          pending.meta = `快速问答 · ${Date.now() - startedAt} ms`
           citations.value = data.citations || []
-          trace.value = data.evidence_trace || {}
           suggestions.value = data.suggestions || []
+          trace.value = {
+            ...(data.evidence_trace || {}),
+            evidence_gate: data.evidence_gate || data.evidence_trace?.evidence_gate,
+            evidence_level: data.evidence_level,
+            confidence: data.confidence,
+            warnings: data.warnings || [],
+            used_tools: data.used_tools,
+          }
           pending.metadata = { citations: citations.value, evidence_trace: trace.value, suggestions: suggestions.value }
         }
-        if (event === 'error') { completed = true; pending.content = data.message; pending.meta = '请求失败' }
+        if (event === 'task_failed') { completed = true; pending.content = data.error || '任务执行失败'; pending.meta = '请求失败' }
       }
     }
     if (!completed) pending.meta = '连接中断，回答可能不完整'
@@ -152,14 +173,20 @@ async function sendMessage() {
       pending.content = error.message
       pending.meta = '请求失败，请检查服务状态'
     }
+    if (taskId) {
+      try { await api(`/api/v1/tasks/${taskId}/cancel`, { method: 'POST' }) } catch { /* task may already be terminal */ }
+    }
   } finally {
     sessions.busy = false
     abortController.value = null
+    activeTask.value = null
     await sessions.load()
   }
 }
 
-function stopMessage() { abortController.value?.abort() }
+function stopMessage() {
+  abortController.value?.abort()
+}
 
 function showAnswerEvidence(message) {
   const metadata = message.metadata || {}

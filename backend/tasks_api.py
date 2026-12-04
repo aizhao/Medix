@@ -17,6 +17,14 @@ from .storage import SQLiteStore
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
 
 MODES = {"quick", "research", "document", "data", "health"}
+# mode -> (tool call budget, wall-clock budget in ms)
+MODE_BUDGETS = {
+    "quick": (6, 180_000),
+    "research": (40, 1_200_000),
+    "document": (20, 600_000),
+    "data": (20, 600_000),
+    "health": (4, 120_000),
+}
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 
@@ -54,18 +62,21 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Dict[str,
         raise HTTPException(status_code=422, detail=f"未知任务模式: {mode}")
     store = _store(request)
     session_id = payload.session_id or ""
+    title = (payload.title or payload.message).strip()[:60]
     if session_id:
         session_owner = store.get_session_owner(session_id)
         if session_owner is not None and session_owner != owner_id:
             raise HTTPException(status_code=403, detail="无权访问该会话")
-        store.ensure_session(session_id, owner_id=owner_id)
-    title = (payload.title or payload.message).strip()[:60]
+        store.ensure_session(session_id, title=title[:30], owner_id=owner_id)
+    budget_tools, budget_ms = MODE_BUDGETS[mode]
     task = store.create_task(
         session_id=session_id,
         owner_id=owner_id,
         title=title,
         mode=mode,
         input_text=payload.message,
+        budget_tools=budget_tools,
+        budget_ms=budget_ms,
     )
     store.append_task_event(task["id"], "task_created", {"mode": mode, "title": title})
     runner = _runner(request)
