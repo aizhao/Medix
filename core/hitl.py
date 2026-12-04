@@ -267,6 +267,12 @@ class HitlGate:
             if req.status == PENDING and not self._is_overdue(req)
         ]
 
+    def all_requests(self) -> List[ApprovalRequest]:
+        """全部请求（按创建顺序，惰性刷新过期状态）"""
+        for req in self._requests.values():
+            self._expire_if_needed(req)
+        return list(self._requests.values())
+
     def _is_overdue(self, req: ApprovalRequest) -> bool:
         return bool(
             req.timeout is not None

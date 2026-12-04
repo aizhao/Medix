@@ -22,6 +22,7 @@ from agents import SwarmCoordinator
 
 from .schemas import ChatRequest, ChatResponse, SessionMessage, SessionResponse
 from .storage import SQLiteStore
+from .workspace_api import record_chat_trace, router as workspace_router
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +62,8 @@ if _CORS_ORIGINS:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+app.include_router(workspace_router)
 
 
 @app.on_event("startup")
@@ -327,6 +330,14 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
                 ],
             })
             store.append_message(session_id, "assistant", answer, metadata=message_metadata, owner_id=payload.user_id)
+            record_chat_trace(
+                request_id=request_id,
+                session_id=session_id,
+                question=payload.message,
+                evidence_trace=evidence_trace,
+                latency_ms=response.latency_ms,
+                mode=response.mode,
+            )
             yield emit("completed", response.model_dump())
         except Exception as exc:
             error_message = f"医学问答服务暂时不可用: {exc}"
