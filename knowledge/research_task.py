@@ -11,8 +11,8 @@ are LLM-driven. Steps:
 - ``pico``: strong model extracts PICO fields and search queries;
 - ``pubmed`` / ``kb``: parallel seed retrieval (PubMed metadata+abstracts, KB);
 - ``retrieval``: fast-model ReAct subagent fills evidence gaps with tools;
-- ``synthesis``: strong model writes a cited answer (EvidenceGate lands here
-  in the next milestone).
+- ``synthesis``: EvidenceSynthesizer writes a structured report (conflicts
+  included), EvidenceGate verifies claim-level citations before release.
 """
 from __future__ import annotations
 
@@ -24,13 +24,20 @@ from loguru import logger
 from agents.runtime.planner import TaskPlan, TaskStep, _extract_json
 from config import LLM_MODELS
 from core.llm_client import LLMClient
+from knowledge.evidence_synthesizer import EvidenceSynthesizer
 from knowledge.pubmed import PubMedArticle, PubMedClient, PubMedError
+from knowledge.research_evidence import (
+    build_evidence,
+    chunk_text,
+    citations_from,
+    compose_final_answer,
+    gate_summary,
+)
+from knowledge.trusted_qa import EvidenceGate
 
 RESEARCH_STEP_IDS = ("pico", "pubmed", "kb", "retrieval", "synthesis")
 RETRIEVAL_TOOL_WHITELIST = ["pubmed_search", "search_knowledge", "clinical_guideline"]
 DEFAULT_KB_TYPES = ["clinical_guideline", "drug_label", "textbook", "research", "standard"]
-MAX_EVIDENCE_IN_PROMPT = 12
-SNIPPET_CHARS = 500
 
 _PICO_PROMPT = """你是循证医学研究员。把用户问题拆解为 PICO 结构并生成检索式，只输出 JSON，不要输出其他文字。
 
@@ -47,22 +54,6 @@ _PICO_PROMPT = """你是循证医学研究员。把用户问题拆解为 PICO �
 }}
 
 用户问题：{question}
-"""
-
-_SYNTHESIS_PROMPT = """你是循证医学证据综合专家。基于下列编号证据回答用户问题。
-
-要求：
-1. 先给出结构化结论（关键发现 3-5 条），再给临床要点；
-2. 每个结论后用 [编号] 标注来源，只能引用下列证据编号，不得虚构文献；
-3. 指出证据局限、不确定性与可能的冲突；
-4. 使用中文，Markdown 格式，不要编造数字。
-
-用户问题：{question}
-
-PICO：{pico}
-
-证据：
-{evidence}
 """
 
 
@@ -85,6 +76,8 @@ class ResearchTemplate:
         retrieval_tool_cap: Optional[int] = None,
         retrieval_iterations: int = 3,
         retrieval_agent_factory: Optional[Any] = None,
+        synthesizer: Optional[Any] = None,
+        evidence_gate: Optional[Any] = None,
     ):
         self.strong_llm = strong_llm or llm_client or LLMClient(model_name=LLM_MODELS["strong"])
         self.fast_llm = fast_llm or llm_client
@@ -95,6 +88,8 @@ class ResearchTemplate:
         self.retrieval_tool_cap = retrieval_tool_cap or _env_int("MEDIX_RESEARCH_RETRIEVAL_TOOLS", 6)
         self.retrieval_iterations = max(1, int(retrieval_iterations))
         self.retrieval_agent_factory = retrieval_agent_factory
+        self.synthesizer = synthesizer or EvidenceSynthesizer(llm_client=self.strong_llm)
+        self.gate = evidence_gate or EvidenceGate(self.strong_llm)
 
     # ---- plan -----------------------------------------------------------
     def build_plan(self, task: Dict[str, Any]) -> TaskPlan:
@@ -325,46 +320,52 @@ class ResearchTemplate:
 
     # ---- synthesis ------------------------------------------------------
     async def _synthesis(self, question: str, inputs: Dict[str, Any], token_sink, event_sink) -> Dict[str, Any]:
-        pico = (inputs.get("pico") or {}).get("pico") or {}
-        evidence = _collect_evidence(inputs)
+        articles: List[Dict[str, Any]] = []
+        for key in ("pubmed", "retrieval"):
+            articles.extend((inputs.get(key) or {}).get("articles") or [])
+        articles = _dedupe_articles([a for a in articles if isinstance(a, dict)])
+        kb_docs = [doc for doc in (inputs.get("kb") or {}).get("docs") or [] if isinstance(doc, dict)]
+        findings = str((inputs.get("retrieval") or {}).get("findings") or "").strip()
+        evidence = build_evidence(articles, kb_docs, findings)
         warnings: List[str] = []
         if not evidence:
             answer = "未检索到足够证据回答该问题。建议换用更具体的疾病/干预名称，或上传相关指南后再试。"
             warnings.append("没有可用证据，已返回检索空结果说明")
             if token_sink:
                 await token_sink(answer)
-            return {"answer": answer, "citations": [], "warnings": warnings}
-        lines = []
-        for index, item in enumerate(evidence[:MAX_EVIDENCE_IN_PROMPT], 1):
-            snippet = str(item.get("snippet") or "")[:SNIPPET_CHARS]
-            lines.append(f"[{index}] {item.get('title')} ({item.get('year') or 'n/a'})\n{snippet}")
-        prompt = _SYNTHESIS_PROMPT.format(
-            question=question,
-            pico=_format_pico(pico),
-            evidence="\n\n".join(lines),
-        )
-        parts: List[str] = []
-        async for chunk in self.strong_llm.chat_stream([{"role": "user", "content": prompt}], temperature=0.3):
-            parts.append(chunk)
-            if token_sink:
-                await token_sink(chunk)
-        answer = "".join(parts).strip() or "证据综合未返回内容。"
-        citations = [
-            {"index": index, **_public_citation(item)}
-            for index, item in enumerate(evidence[:MAX_EVIDENCE_IN_PROMPT], 1)
-        ]
+            return {"answer": answer, "citations": [], "evidence_gate": {"status": "refused"}, "warnings": warnings}
         if event_sink:
-            await event_sink("synthesis", {"citations": len(citations), "chars": len(answer)})
-        return {"answer": answer, "citations": citations, "agents_involved": ["research_template"], "warnings": warnings}
-
-
-def _format_pico(pico: Dict[str, Any]) -> str:
-    if not pico:
-        return "{}"
-    return (
-        f"P={pico.get('population') or '未明确'}; I={pico.get('intervention') or '未明确'}; "
-        f"C={pico.get('comparison') or '未明确'}; O={pico.get('outcome') or '未明确'}"
-    )
+            await event_sink("evidence_synthesis", {"documents": len(evidence)})
+        report = await self.synthesizer.synthesize_evidence(
+            query=question,
+            evidence=evidence,
+            evidence_trace={"template": "research_task"},
+        )
+        if event_sink:
+            await event_sink("evidence_gate", {"claims": len(report.key_findings), "conflicts": len(report.conflicts)})
+        decision = await self.gate.evaluate(question, report)
+        answer = compose_final_answer(report, decision)
+        if token_sink:
+            for chunk in chunk_text(answer):
+                await token_sink(chunk)
+        if decision.status != "passed":
+            warnings.extend(decision.reasons or ["证据门禁未完全通过，回答已保守降级。"])
+        if event_sink:
+            await event_sink("synthesis", {
+                "gate_status": decision.status,
+                "citations": len(decision.supported_findings),
+                "conflicts": len(report.conflicts),
+            })
+        return {
+            "answer": answer,
+            "citations": citations_from(report, decision, evidence),
+            "conflicts": report.conflicts,
+            "evidence_level": report.evidence_level,
+            "confidence": report.confidence,
+            "evidence_gate": gate_summary(decision),
+            "agents_involved": ["research_template", "evidence_synthesizer", "evidence_gate"],
+            "warnings": warnings,
+        }
 
 
 def _article_citation(article: Dict[str, Any]) -> Dict[str, Any]:
@@ -375,61 +376,6 @@ def _article_citation(article: Dict[str, Any]) -> Dict[str, Any]:
         "doi": article.get("doi") or "",
         "year": article.get("year") or "",
         "source": article.get("source") or "pubmed",
-    }
-
-
-def _collect_evidence(inputs: Dict[str, Any]) -> List[Dict[str, Any]]:
-    evidence: List[Dict[str, Any]] = []
-    seen = set()
-
-    def add(item: Dict[str, Any]) -> None:
-        key = (item.get("url") or "").strip() or (item.get("title") or "").strip()
-        if not key or key in seen:
-            return
-        seen.add(key)
-        evidence.append(item)
-
-    for article in (inputs.get("pubmed") or {}).get("articles") or []:
-        if isinstance(article, dict):
-            add({
-                "title": article.get("title") or "",
-                "snippet": article.get("abstract") or "",
-                "url": article.get("url") or "",
-                "year": article.get("year") or "",
-                "journal": article.get("journal") or "",
-                "source": article.get("source") or "pubmed",
-            })
-    for doc in (inputs.get("kb") or {}).get("docs") or []:
-        if not isinstance(doc, dict):
-            continue
-        metadata = doc.get("metadata") or {}
-        add({
-            "title": metadata.get("title") or metadata.get("disease") or "知识库片段",
-            "snippet": str(doc.get("content") or ""),
-            "url": "",
-            "year": metadata.get("year") or "",
-            "journal": metadata.get("organization") or "",
-            "source": metadata.get("source_type") or "knowledge_base",
-        })
-    for article in (inputs.get("retrieval") or {}).get("articles") or []:
-        if isinstance(article, dict):
-            add({
-                "title": article.get("title") or "",
-                "snippet": article.get("abstract") or "",
-                "url": article.get("url") or "",
-                "year": article.get("year") or "",
-                "journal": article.get("journal") or "",
-                "source": article.get("source") or "pubmed",
-            })
-    return evidence
-
-
-def _public_citation(item: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "title": item.get("title") or "",
-        "url": item.get("url") or "",
-        "year": item.get("year") or "",
-        "source": item.get("source") or "",
     }
 
 

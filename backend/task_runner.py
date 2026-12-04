@@ -290,7 +290,7 @@ class TaskRunner:
             warnings.append(f"失败步骤: {', '.join(report.failed)}")
         if report.skipped:
             warnings.append(f"跳过步骤: {', '.join(report.skipped)}")
-        return {
+        result = {
             "answer": str(last.get("answer") or "任务未产出可用回答。"),
             "mode": str(task["mode"]),
             "citations": list(last.get("citations") or []),
@@ -304,6 +304,10 @@ class TaskRunner:
             "used_tools": used_tools,
             "budget": budget.snapshot(),
         }
+        for key in ("evidence_gate", "conflicts", "evidence_level", "confidence"):
+            if key in last:
+                result[key] = last[key]
+        return result
 
     def _finish_failed(self, task: Dict[str, Any], error: str) -> None:
         task_id = str(task["id"])
