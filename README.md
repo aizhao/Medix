@@ -293,6 +293,27 @@ curl http://localhost:8000/api/v1/auth/users -H 'Authorization: Bearer <admin-to
 
 连续 5 次登录失败后，同一 IP 与用户名组合会被锁定 5 分钟。
 
+### 任务接口
+
+一条用户消息对应一个任务；会话只负责分组。任务列表默认不含 Quick 模式，可用 `include_quick=true` 显示。
+
+```bash
+# 创建任务（mode: quick/research/document/data/health）
+curl -X POST http://localhost:8000/api/v1/tasks \
+  -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \
+  -d '{"message":"二甲双胍心血管获益的证据","mode":"research"}'
+
+# 列表、详情、取消、重跑
+curl 'http://localhost:8000/api/v1/tasks?status=running' -H 'Authorization: Bearer <token>'
+curl http://localhost:8000/api/v1/tasks/<task_id> -H 'Authorization: Bearer <token>'
+curl -X POST http://localhost:8000/api/v1/tasks/<task_id>/cancel -H 'Authorization: Bearer <token>'
+curl -X POST http://localhost:8000/api/v1/tasks/<task_id>/rerun -H 'Authorization: Bearer <token>'
+
+# 事件回放与实时流（after_seq 从 0 开始；EventSource 会自动带 Last-Event-ID）
+curl 'http://localhost:8000/api/v1/tasks/<task_id>/events?after_seq=0' -H 'Authorization: Bearer <token>'
+curl -N 'http://localhost:8000/api/v1/tasks/<task_id>/stream?after_seq=0' -H 'Authorization: Bearer <token>'
+```
+
 ### 非流式问答
 
 ```bash
