@@ -855,3 +855,16 @@ class SQLiteStore:
                 data["metadata"] = json.loads(data.pop("metadata_json") or "{}")
                 items.append(data)
             return items
+
+    def clear_task_artifacts(self, task_id: str, kind: Optional[str] = None) -> int:
+        """Remove a task's artifacts (optionally only one kind), returning the count."""
+        with self._lock, self._connect() as db:
+            if kind is None:
+                rows = db.execute("SELECT COUNT(*) FROM task_artifacts WHERE task_id=?", (task_id,)).fetchone()
+                db.execute("DELETE FROM task_artifacts WHERE task_id=?", (task_id,))
+            else:
+                rows = db.execute(
+                    "SELECT COUNT(*) FROM task_artifacts WHERE task_id=? AND kind=?", (task_id, str(kind))
+                ).fetchone()
+                db.execute("DELETE FROM task_artifacts WHERE task_id=? AND kind=?", (task_id, str(kind)))
+            return int(rows[0]) if rows else 0

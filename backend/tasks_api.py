@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .auth import resolve_owner
@@ -106,6 +108,27 @@ async def list_task_events(task_id: str, request: Request, after_seq: int = 0, l
     owner_id = resolve_owner(request)
     _owned_task(request, task_id, owner_id)
     return _store(request).list_task_events(task_id, after_seq=after_seq, limit=limit)
+
+
+@router.get("/{task_id}/artifacts/{artifact_id}")
+async def download_task_artifact(task_id: str, artifact_id: str, request: Request) -> FileResponse:
+    owner_id = resolve_owner(request)
+    _owned_task(request, task_id, owner_id)
+    artifact = next(
+        (item for item in _store(request).list_task_artifacts(task_id) if item["id"] == artifact_id),
+        None,
+    )
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="交付物不存在")
+    base = Path(os.getenv("MEDIX_WORKSPACE_DIR", "data/workspace")).expanduser().resolve()
+    target = Path(artifact.get("path") or "").expanduser().resolve()
+    if not str(target).startswith(str(base) + os.sep) or not target.is_file():
+        raise HTTPException(status_code=404, detail="交付物文件不存在")
+    return FileResponse(
+        str(target),
+        media_type=artifact.get("mime_type") or "application/octet-stream",
+        filename=artifact.get("name") or target.name,
+    )
 
 
 @router.get("/{task_id}/stream")

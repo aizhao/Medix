@@ -114,6 +114,7 @@ def citations_from(
                 "source": doc.source_kind,
                 "year": str(doc.metadata.get("year") or ""),
                 "pmid": str(doc.metadata.get("pmid") or ""),
+                "doi": str(doc.metadata.get("doi") or ""),
             })
             continue
         source = next((item for item in report.sources if str(item.get("id")) == identifier), None)
@@ -126,6 +127,7 @@ def citations_from(
                 "source": source.get("type") or "",
                 "year": "",
                 "pmid": "",
+                "doi": "",
             })
     return citations
 

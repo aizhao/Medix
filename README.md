@@ -102,7 +102,7 @@ MediX 是一个 Python、FastAPI 与 Vue 3 构建的医学 AI 应用。它将急
 - 工作区与代码沙箱：任务级目录隔离、路径穿越防护；`python -I` 受限环境子进程执行、超时强杀与输出截断。
 - 深度研究流水线：检索规划 → 知识库/网络并行检索 → MedRGAG 融合 → 证据综合 → 报告成稿，全流程可检查点恢复。
 - PubMed 适配器：Europe PMC REST 优先、NCBI E-utilities 兜底，返回 PMID/DOI/期刊/年份/作者与摘要（不取全文），可被 `pubmed_search` Skill 直接调用。
-- 研究任务模板：PICO 解析 → PubMed/知识库并行检索 → 自主检索子 Agent（ReAct 补证）→ 证据综合与门禁成稿；检索子 Agent 受任务工具预算与单步上限双重约束，综合阶段显式标注信息冲突，只有通过原文支持性核验且引用真实来源的结论才会放行（高风险问题还需权威来源，否则安全拒答）。
+- 研究任务模板：PICO 解析 → PubMed/知识库并行检索 → 自主检索子 Agent（ReAct 补证）→ 证据综合与门禁成稿；检索子 Agent 受任务工具预算与单步上限双重约束，综合阶段显式标注信息冲突，只有通过原文支持性核验且引用真实来源的结论才会放行（高风险问题还需权威来源，否则安全拒答）。任务完成后统一产出报告（Markdown/Word）、证据表（Excel）、参考文献（BibTeX）与证据轨迹（JSON）五件套交付物。
 - 数据分析与交付物：CSV/TSV 列类型检测、描述统计与 Pearson 相关性；Markdown 报告转 Word（标题/表格/粗体）、多工作表 Excel；zip/tar 档案只读分析与防 zip-slip 文本抽取。
 - Harness Hooks 控制面：生命周期钩子（task/step/tool 事件）、优先级调度、门控事件否决、异常隔离与连续失败熔断。
 - HITL 审批：敏感操作识别、策略自动放行/拒绝、人工审批、超时过期与全流程审计日志。
@@ -316,9 +316,12 @@ curl -X POST http://localhost:8000/api/v1/tasks/<task_id>/rerun -H 'Authorizatio
 # 事件回放与实时流（after_seq 从 0 开始；EventSource 会自动带 Last-Event-ID）
 curl 'http://localhost:8000/api/v1/tasks/<task_id>/events?after_seq=0' -H 'Authorization: Bearer <token>'
 curl -N 'http://localhost:8000/api/v1/tasks/<task_id>/stream?after_seq=0' -H 'Authorization: Bearer <token>'
+
+# 交付物下载（任务详情 artifacts 列表中按 id 取文件）
+curl -OJ 'http://localhost:8000/api/v1/tasks/<task_id>/artifacts/<artifact_id>' -H 'Authorization: Bearer <token>'
 ```
 
-`mode=research` 的任务走研究模板：PICO 解析 → PubMed/知识库并行检索 → 自主检索子 Agent 补证 → 引用成稿，步骤与阶段事件同样可通过 `/events` 回放。
+`mode=research` 的任务走研究模板：PICO 解析 → PubMed/知识库并行检索 → 自主检索子 Agent 补证 → 证据综合与门禁成稿，步骤与阶段事件同样可通过 `/events` 回放。任务完成后自动产出五件套交付物并登记为 `artifacts`（`kind=deliverable`）：Markdown 报告 `report.md`、Word 报告 `report.docx`、证据与引用清单 `evidence.xlsx`、BibTeX 参考文献 `references.bib`、证据轨迹与门禁 `trace.json`，默认写入 `MEDIX_WORKSPACE_DIR/tasks/<task_id>/` 并可按 `artifacts/{artifact_id}` 下载；重跑会覆盖旧交付物。
 
 ### 非流式问答
 

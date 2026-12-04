@@ -268,6 +268,9 @@ class TaskRunner:
         if report.aborted:
             result["degraded"] = True
             result.setdefault("warnings", []).append("预算耗尽，已返回部分结果。")
+        deliverable_payloads, deliverable_warnings = self._build_deliverables(task, result)
+        if deliverable_warnings:
+            result.setdefault("warnings", []).extend(deliverable_warnings)
         self.store.update_task_status(
             task_id,
             "completed",
@@ -275,12 +278,38 @@ class TaskRunner:
             used_tools=used_tools,
             error="",
         )
+        if deliverable_payloads is not None:
+            from knowledge.research_deliverables import DELIVERABLE_KIND
+            self.store.clear_task_artifacts(task_id, kind=DELIVERABLE_KIND)
+            for item in deliverable_payloads:
+                self.store.add_task_artifact(task_id, **item)
         if task.get("session_id"):
             self.store.append_message(
                 str(task["session_id"]), "assistant", str(result.get("answer") or ""), owner_id=str(task["owner_id"]),
                 metadata={"source": "task_response", "task_id": task_id, "mode": task["mode"], "degraded": bool(result.get("degraded"))},
             )
         self._emit(task_id, "task_completed", {"degraded": bool(result.get("degraded"))})
+
+    def _build_deliverables(self, task: Dict[str, Any], result: Dict[str, Any]):
+        """Write research deliverables and return (artifact payloads, warnings).
+
+        Non-research tasks return ``(None, [])`` so the caller skips artifact
+        registration entirely.
+        """
+        if str(task.get("mode")) != "research":
+            return None, []
+        try:
+            from knowledge.research_deliverables import build_research_deliverables
+        except Exception as exc:  # noqa: BLE001 - deliverables must not fail the task
+            logger.warning(f"交付物模块不可用: {exc}")
+            return None, [f"交付物模块不可用: {exc}"]
+        base = os.getenv("MEDIX_WORKSPACE_DIR", "data/workspace")
+        out_dir = Path(base) / "tasks" / str(task["id"])
+        try:
+            return build_research_deliverables(task, result, str(out_dir))
+        except Exception as exc:  # noqa: BLE001 - last-resort guard
+            logger.warning(f"交付物生成异常: {exc}")
+            return None, [f"交付物生成异常: {exc}"]
 
     def _assemble_result(self, task: Dict[str, Any], report: ExecutionReport, budget: BudgetManager, used_tools: int) -> Dict[str, Any]:
         outputs = [result.output for result in report.results.values() if result.success and isinstance(result.output, dict)]
