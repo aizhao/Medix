@@ -28,6 +28,7 @@ const moreNav: NavItem[] = [
   { id: 'approvals', label: '审批中心', icon: 'shield', to: '/approvals' },
   { id: 'traces', label: '轨迹可视化', icon: 'gantt', to: '/traces' },
   { id: 'operations', label: '运行监控', icon: 'activity', to: '/operations' },
+  { id: 'models', label: '模型配置', icon: 'settings', to: '/settings/models' },
 ]
 const navItems = [...primaryNav, ...moreNav]
 const isHome = computed(() => route.path === '/')
@@ -188,6 +189,7 @@ function homeToast(event: Event): void { showToast((event as CustomEvent).detail
           <div class="sidebar-settings">
             <button class="icon-button" aria-label="设置" title="设置" :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen"><UiIcon name="settings" :size="16" /></button>
             <div v-if="settingsOpen" class="settings-menu">
+              <RouterLink to="/settings/models" @click="settingsOpen = false"><UiIcon name="settings" :size="15" />模型配置</RouterLink>
               <button @click="theme = theme === 'dark' ? 'light' : 'dark'"><UiIcon :name="theme === 'dark' ? 'sun' : 'moon'" :size="15" />{{ theme === 'dark' ? '切换浅色模式' : '切换深色模式' }}</button>
               <button @click="logout"><UiIcon name="user" :size="15" />退出登录</button>
             </div>
@@ -261,8 +263,8 @@ function homeToast(event: Event): void { showToast((event as CustomEvent).detail
 .sidebar-user small { color: var(--ink-3); font-size: 9px; }
 .sidebar-settings { position: relative; }
 .settings-menu { position: absolute; left: 0; bottom: 42px; z-index: 20; width: 168px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px rgba(26,48,40,.12); }
-.settings-menu button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 11px; cursor: pointer; }
-.settings-menu button:hover { background: var(--hover); }
+.settings-menu button,.settings-menu a { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 11px; cursor: pointer; text-decoration: none; }
+.settings-menu button:hover,.settings-menu a:hover { background: var(--hover); }
 .topbar { height: 68px; padding: 0 32px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .topbar-location { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .product-title { color: var(--ink); font-size: 21px; font-weight: 650; letter-spacing: -.03em; white-space: nowrap; }

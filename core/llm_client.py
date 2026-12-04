@@ -39,21 +39,25 @@ class LLMResponse:
 class LLMClient:
     """统一的LLM客户端，支持多种模型"""
 
-    def __init__(self, model_type: str = "openai_compatible", model_name: Optional[str] = None):
+    def __init__(
+        self,
+        model_type: str = "openai_compatible",
+        model_name: Optional[str] = None,
+        config: Optional[Dict[str, Any]] = None,
+    ):
         """
         初始化LLM客户端
 
         Args:
             model_type: 模型类型，默认 "openai_compatible"（支持 OpenAI 兼容的 API）
-            model_name: 覆盖 MEDIX_LLM_MODEL，用于 strong/fast 模型分层
+            model_name: 覆盖默认模型，用于 strong/fast 模型分层
+            config: 可选的用户级配置覆盖，不修改全局配置
         """
         self.model_type = model_type
 
         if model_type == "openai_compatible":
-            # 使用 OpenAI 兼容的 API（通过 config.py 配置）
-            self.config = LLM_CONFIG
+            self.config = {**LLM_CONFIG, **(config or {})}
             self.client = AsyncOpenAI(
-                # 允许在未配置密钥时导入和运行离线测试；真正请求时再给出明确错误。
                 api_key=self.config.get("api_key") or "not-configured",
                 base_url=self.config["base_url"]
             )
@@ -92,7 +96,7 @@ class LLMClient:
                     raise RuntimeError("回放模式缺少对应的 LLM 响应，请先录制该请求")
                 return str(cached)
             if not self.config.get("api_key"):
-                raise RuntimeError("MEDIX_LLM_API_KEY is not set")
+                raise RuntimeError("LLM API key is not configured")
 
             logger.debug(f"Calling LLM ({self.model_type}) with {len(messages)} messages")
 
@@ -130,7 +134,7 @@ class LLMClient:
         it, because some OpenAI-compatible gateways reject that field.
         """
         if not self.config.get("api_key") and cassette_mode() != "replay":
-            raise RuntimeError("MEDIX_LLM_API_KEY is not set")
+            raise RuntimeError("LLM API key is not configured")
         temperature = self.temperature if temperature is None else temperature
         max_tokens = self.max_tokens if max_tokens is None else max_tokens
         request = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens, "stream": True, "kwargs": dict(kwargs)}
@@ -287,7 +291,7 @@ class LLMClient:
                 ]
                 return LLMResponse(content=cached.get("content"), tool_calls=tool_calls, finish_reason=str(cached.get("finish_reason") or "stop"))
             if not self.config.get("api_key"):
-                raise RuntimeError("MEDIX_LLM_API_KEY is not set")
+                raise RuntimeError("LLM API key is not configured")
             extra_body = self._request_extra_body(kwargs)
             if extra_body:
                 request_params["extra_body"] = extra_body

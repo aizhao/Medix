@@ -41,6 +41,21 @@ class SQLiteStore:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+            CREATE TABLE IF NOT EXISTS user_model_settings (
+                user_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                provider TEXT NOT NULL DEFAULT 'custom',
+                base_url TEXT NOT NULL DEFAULT '',
+                model_name TEXT NOT NULL DEFAULT '',
+                strong_model TEXT NOT NULL DEFAULT '',
+                fast_model TEXT NOT NULL DEFAULT '',
+                api_key_ciphertext TEXT NOT NULL DEFAULT '',
+                temperature REAL NOT NULL DEFAULT 0.7,
+                max_tokens INTEGER NOT NULL DEFAULT 8192,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '新会话',
                 owner_id TEXT NOT NULL DEFAULT 'anonymous',
@@ -346,6 +361,35 @@ class SQLiteStore:
         with self._connect() as db:
             rows = db.execute("SELECT * FROM users ORDER BY created_at, id").fetchall()
             return [self._user_dict(row) for row in rows]
+
+    def get_user_model_settings(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM user_model_settings WHERE user_id=?", (str(user_id),)).fetchone()
+            return dict(row) if row else None
+
+    def upsert_user_model_settings(self, user_id: str, **values: Any) -> Dict[str, Any]:
+        now = self._now()
+        fields = (
+            "enabled", "provider", "base_url", "model_name", "strong_model", "fast_model",
+            "api_key_ciphertext", "temperature", "max_tokens",
+        )
+        with self._lock, self._connect() as db:
+            db.execute(
+                """
+                INSERT INTO user_model_settings(
+                    user_id,enabled,provider,base_url,model_name,strong_model,fast_model,
+                    api_key_ciphertext,temperature,max_tokens,created_at,updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    enabled=excluded.enabled,provider=excluded.provider,base_url=excluded.base_url,
+                    model_name=excluded.model_name,strong_model=excluded.strong_model,
+                    fast_model=excluded.fast_model,api_key_ciphertext=excluded.api_key_ciphertext,
+                    temperature=excluded.temperature,max_tokens=excluded.max_tokens,updated_at=excluded.updated_at
+                """,
+                (str(user_id), *(values[name] for name in fields), now, now),
+            )
+            row = db.execute("SELECT * FROM user_model_settings WHERE user_id=?", (str(user_id),)).fetchone()
+            return dict(row)
 
     def update_user_password(self, user_id: str, password_hash: str) -> bool:
         with self._lock, self._connect() as db:

@@ -12,15 +12,17 @@ import re
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 
 from agents import SwarmCoordinator
+from core.llm_client import LLMClient
 
 from .auth import auth_required, resolve_owner, router as auth_router
+from .model_settings import ModelSettingsService, router as model_settings_router
 from .schemas import ChatRequest, ChatResponse, SessionMessage, SessionResponse
 from .storage import SQLiteStore
 from .task_runner import TaskRunner
@@ -68,6 +70,7 @@ if _CORS_ORIGINS:
 
 app.include_router(workspace_router)
 app.include_router(auth_router)
+app.include_router(model_settings_router)
 app.include_router(tasks_router)
 
 
@@ -86,28 +89,50 @@ async def recover_ingestion_state() -> None:
     if os.getenv("MEDIX_TASK_RUNNER", "1").strip().lower() not in {"0", "false", "off"}:
         runner = TaskRunner(
             store,
-            lambda: _coordinator(app),
+            lambda owner_id: _coordinator(app, owner_id),
             checkpoint_dir=str(PROJECT_ROOT / "data" / "checkpoints"),
             max_parallel=_positive_int_env("MEDIX_TASK_PARALLEL", 1),
+            research_template_provider=lambda owner_id: _research_template(app, owner_id),
         )
         app.state.task_runner = runner
         if os.getenv("MEDIX_TASK_RESUME", "1").strip().lower() not in {"0", "false", "off"}:
             runner.resume_pending()
 
 
-def _coordinator(app: FastAPI) -> SwarmCoordinator:
-    if not hasattr(app.state, "coordinator"):
-        app.state.coordinator = SwarmCoordinator(conversation_store=app.state.store)
-    return app.state.coordinator
+def _model_config(app: FastAPI, owner_id: str) -> Dict[str, Any]:
+    return ModelSettingsService(app.state.store).resolve(owner_id)
 
 
-def _state(request: Request) -> Dict[str, Any]:
+def _coordinator(app: FastAPI, owner_id: str = "anonymous") -> SwarmCoordinator:
+    config = _model_config(app, owner_id)
+    coordinators = getattr(app.state, "coordinators", None)
+    if coordinators is None:
+        coordinators = {}
+        app.state.coordinators = coordinators
+    cached = coordinators.get(owner_id)
+    if cached is None or cached[0] != config["revision"]:
+        coordinator = SwarmCoordinator(
+            llm_client=LLMClient(config=config),
+            conversation_store=app.state.store,
+        )
+        coordinators[owner_id] = (config["revision"], coordinator)
+        return coordinator
+    return cached[1]
+
+
+def _research_template(app: FastAPI, owner_id: str):
+    from knowledge.research_task import ResearchTemplate
+
+    return ResearchTemplate(model_config=_model_config(app, owner_id))
+
+
+def _state(request: Request, owner_id: Optional[str] = None) -> Dict[str, Any]:
     if not hasattr(request.app.state, "store"):
         request.app.state.store = SQLiteStore()
-    return {
-        "coordinator": _coordinator(request.app),
-        "store": request.app.state.store,
-    }
+    state: Dict[str, Any] = {"store": request.app.state.store}
+    if owner_id is not None:
+        state["coordinator"] = _coordinator(request.app, owner_id)
+    return state
 
 
 def _citation_list(result: Dict[str, Any]) -> list[dict[str, Any]]:
@@ -195,10 +220,10 @@ async def readiness(request: Request) -> dict[str, Any]:
 async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
     started = time.perf_counter()
     request_id = str(uuid.uuid4())
-    state = _state(request)
+    owner_id = resolve_owner(request, fallback=payload.user_id)
+    state = _state(request, owner_id)
     session_id = payload.session_id or str(uuid.uuid4())
     store = state["store"]
-    owner_id = resolve_owner(request, fallback=payload.user_id)
     existing_owner = store.get_session_owner(session_id)
     if existing_owner is not None and existing_owner != owner_id:
         raise HTTPException(status_code=403, detail="无权访问该会话")
@@ -269,7 +294,7 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
 async def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
     """SSE endpoint: streams pipeline stages and real answer deltas."""
     owner_id = resolve_owner(request, fallback=payload.user_id)
-    state = _state(request)
+    state = _state(request, owner_id)
     session_id = payload.session_id or str(uuid.uuid4())
     existing_owner = state["store"].get_session_owner(session_id)
     if existing_owner is not None and existing_owner != owner_id:

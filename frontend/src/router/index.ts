@@ -24,6 +24,7 @@ const router = createRouter({
         { path: 'approvals', name: 'approvals', component: () => import('../components/ApprovalsPanel.vue'), meta: { label: '审批中心' } },
         { path: 'traces', name: 'traces', component: () => import('../components/TraceViewer.vue'), meta: { label: '轨迹可视化' } },
         { path: 'operations', name: 'operations', component: () => import('../views/OperationsView.vue'), meta: { label: '运行监控' } },
+        { path: 'settings/models', name: 'model-settings', component: () => import('../views/ModelSettingsView.vue'), meta: { label: '模型配置' } },
       ],
     },
     {

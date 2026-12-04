@@ -58,9 +58,9 @@ class SwarmCoordinator:
 
         # 初始化 Agent
         self.lead_agent = LeadAgent(llm_client=self.llm_client)
-        self.consultation_agent = ConsultationAgent()
-        self.diagnostic_agent = DiagnosticAgent()
-        self.research_agent = ResearchAgent()
+        self.consultation_agent = ConsultationAgent(llm_client=self.llm_client)
+        self.diagnostic_agent = DiagnosticAgent(llm_client=self.llm_client)
+        self.research_agent = ResearchAgent(llm_client=self.llm_client)
 
         # Worker 池
         self.worker_pool: List[Any] = [

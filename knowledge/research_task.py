@@ -78,9 +78,12 @@ class ResearchTemplate:
         retrieval_agent_factory: Optional[Any] = None,
         synthesizer: Optional[Any] = None,
         evidence_gate: Optional[Any] = None,
+        model_config: Optional[Dict[str, Any]] = None,
     ):
-        self.strong_llm = strong_llm or llm_client or LLMClient(model_name=LLM_MODELS["strong"])
-        self.fast_llm = fast_llm or llm_client
+        self.model_config = model_config
+        self._models = (model_config or {}).get("models") or LLM_MODELS
+        self.strong_llm = strong_llm or llm_client or LLMClient(model_name=self._models["strong"], config=model_config)
+        self.fast_llm = fast_llm or llm_client or LLMClient(model_name=self._models["fast"], config=model_config)
         self._fast_client: Optional[Any] = self.fast_llm
         self._pubmed = pubmed_client
         self._kb = knowledge_base
@@ -334,7 +337,7 @@ class ResearchTemplate:
 
     def _retrieval_llm(self) -> Any:
         if self._fast_client is None:
-            self._fast_client = LLMClient(model_name=LLM_MODELS["fast"])
+            self._fast_client = LLMClient(model_name=self._models["fast"], config=self.model_config)
         return self._fast_client
 
     # ---- synthesis ------------------------------------------------------

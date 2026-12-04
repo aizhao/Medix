@@ -24,7 +24,8 @@ from core.cassette import TaskCassette
 
 from .storage import SQLiteStore
 
-CoordinatorProvider = Callable[[], Any]
+CoordinatorProvider = Callable[[str], Any]
+ResearchTemplateProvider = Callable[[str], Any]
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 ANSWER_EVENT_CHARS = 200
 
@@ -42,6 +43,7 @@ class TaskRunner:
         max_parallel: int = 1,
         cassette_dir: Optional[str] = None,
         research_template: Optional[Any] = None,
+        research_template_provider: Optional[ResearchTemplateProvider] = None,
     ):
         self.store = store
         self.coordinator_provider = coordinator_provider
@@ -49,6 +51,7 @@ class TaskRunner:
         self.max_parallel = max(1, int(max_parallel))
         self.cassette = TaskCassette(cassette_dir or os.getenv("MEDIX_CASSETTE_DIR", "data/cassettes"))
         self._research_template = research_template
+        self._research_template_provider = research_template_provider
         self._document_template: Optional[Any] = None
         self._data_template: Optional[Any] = None
         self._running: Dict[str, asyncio.Task] = {}
@@ -160,6 +163,14 @@ class TaskRunner:
             return
         if task is None:
             return
+        owner_id = str(task.get("owner_id") or "anonymous")
+        research_template = self.research_template
+        if str(task.get("mode")) == "research" and self._research_template_provider is not None:
+            try:
+                research_template = self._research_template_provider(owner_id)
+            except Exception as exc:
+                self._finish_failed(task, str(exc))
+                return
         self._emit(task_id, "task_started", {"mode": task["mode"], "resumed": resuming})
         used_tools = int(task.get("used_tools") or 0)
         budget = BudgetManager(
@@ -231,7 +242,7 @@ class TaskRunner:
                     if result.get("answer"):
                         await token_sink(str(result["answer"]))
                 elif str(task["mode"]) == "research":
-                    result = await self.research_template.handle_step(
+                    result = await research_template.handle_step(
                         step,
                         inputs,
                         question=str(task["input"]),
@@ -261,7 +272,7 @@ class TaskRunner:
                     if self.cassette.mode == "record" and isinstance(result, dict):
                         self.cassette.save_step(task_id, step.id, result)
                 else:
-                    result = await self.coordinator_provider().process(
+                    result = await self.coordinator_provider(owner_id).process(
                         question=step.task,
                         context={"task_id": task_id, "mode": task["mode"], "plan_step": step.id, "upstream": inputs, "user_notes": notes, "collection_id": str(task.get("collection_id") or "")},
                         session_id=task.get("session_id") or None,
