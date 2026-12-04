@@ -41,12 +41,14 @@ class TaskRunner:
         checkpoint_dir: str = "data/checkpoints",
         max_parallel: int = 1,
         cassette_dir: Optional[str] = None,
+        research_template: Optional[Any] = None,
     ):
         self.store = store
         self.coordinator_provider = coordinator_provider
         self.checkpoint_dir = str(checkpoint_dir)
         self.max_parallel = max(1, int(max_parallel))
         self.cassette = TaskCassette(cassette_dir or os.getenv("MEDIX_CASSETTE_DIR", "data/cassettes"))
+        self._research_template = research_template
         self._running: Dict[str, asyncio.Task] = {}
 
     def submit(self, task_id: str) -> None:
@@ -86,9 +88,18 @@ class TaskRunner:
         except Exception as exc:  # noqa: BLE001 - progress must never break execution
             logger.warning(f"任务 {task_id} 事件写入失败: {exc}")
 
+    @property
+    def research_template(self) -> Any:
+        if self._research_template is None:
+            from knowledge.research_task import ResearchTemplate
+            self._research_template = ResearchTemplate()
+        return self._research_template
+
     def _build_plan(self, task: Dict[str, Any]) -> TaskPlan:
-        # Research/Document/Data replace this single-step plan with their own
-        # DAG templates; the runner contract stays the same.
+        if str(task.get("mode")) == "research":
+            return self.research_template.build_plan(task)
+        # Document/Data replace this single-step plan with their own DAG
+        # templates; the runner contract stays the same.
         return TaskPlan(
             task_id=str(task["id"]),
             goal=str(task["title"]),
@@ -183,6 +194,19 @@ class TaskRunner:
                     result = dict(cached)
                     if result.get("answer"):
                         await token_sink(str(result["answer"]))
+                elif str(task["mode"]) == "research":
+                    result = await self.research_template.handle_step(
+                        step,
+                        inputs,
+                        question=str(task["input"]),
+                        task_id=task_id,
+                        budget_remaining=max(0, int(task["budget_tools"]) - used_tools),
+                        notes=notes,
+                        token_sink=token_sink,
+                        event_sink=event_sink,
+                    )
+                    if self.cassette.mode == "record" and isinstance(result, dict):
+                        self.cassette.save_step(task_id, step.id, result)
                 else:
                     result = await self.coordinator_provider().process(
                         question=step.task,

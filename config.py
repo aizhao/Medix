@@ -19,15 +19,25 @@ def _optional_bool(name: str):
     return None
 
 
+_BASE_MODEL = os.getenv("MEDIX_LLM_MODEL", "gpt-4o-mini")
+
 LLM_CONFIG = {
     "api_key": os.getenv("MEDIX_LLM_API_KEY", ""),
-    "model_name": os.getenv("MEDIX_LLM_MODEL", "gpt-4o-mini"),
+    "model_name": _BASE_MODEL,
     "base_url": os.getenv("MEDIX_LLM_BASE_URL", "https://api.openai.com/v1"),
     "temperature": float(os.getenv("MEDIX_LLM_TEMPERATURE", "0.7")),
     "max_tokens": int(os.getenv("MEDIX_LLM_MAX_TOKENS", "8192")),
     # Reasoning models (Qwen3 etc.) spend most latency/tokens thinking;
     # MEDIX_LLM_ENABLE_THINKING=false switches them to direct answers.
     "enable_thinking": _optional_bool("MEDIX_LLM_ENABLE_THINKING"),
+}
+
+# Model tiers: strong for planning/synthesis, fast for retrieval subagents.
+# Unset tiers fall back to MEDIX_LLM_MODEL.
+LLM_MODELS = {
+    "default": _BASE_MODEL,
+    "strong": os.getenv("MEDIX_LLM_MODEL_STRONG", "").strip() or _BASE_MODEL,
+    "fast": os.getenv("MEDIX_LLM_MODEL_FAST", "").strip() or _BASE_MODEL,
 }
 
 MEM0_CONFIG = {"api_key": os.getenv("MEM0_API_KEY", "")}

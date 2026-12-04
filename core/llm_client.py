@@ -39,12 +39,13 @@ class LLMResponse:
 class LLMClient:
     """统一的LLM客户端，支持多种模型"""
 
-    def __init__(self, model_type: str = "openai_compatible"):
+    def __init__(self, model_type: str = "openai_compatible", model_name: Optional[str] = None):
         """
         初始化LLM客户端
 
         Args:
             model_type: 模型类型，默认 "openai_compatible"（支持 OpenAI 兼容的 API）
+            model_name: 覆盖 MEDIX_LLM_MODEL，用于 strong/fast 模型分层
         """
         self.model_type = model_type
 
@@ -56,7 +57,7 @@ class LLMClient:
                 api_key=self.config.get("api_key") or "not-configured",
                 base_url=self.config["base_url"]
             )
-            self.model_name = self.config["model_name"]
+            self.model_name = model_name or self.config["model_name"]
             self.temperature = self.config.get("temperature", 0.7)
             self.max_tokens = self.config.get("max_tokens", 8192)
         else:
