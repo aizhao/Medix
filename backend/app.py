@@ -886,3 +886,16 @@ async def frontend_asset(file_path: str) -> FileResponse:
     if assets_root not in asset.parents or not asset.is_file():
         raise HTTPException(status_code=404, detail="frontend asset not found")
     return FileResponse(asset)
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def spa_fallback(full_path: str) -> FileResponse:
+    """Serve the SPA shell for client-side routes; keep API/docs 404s honest."""
+    if full_path.startswith(("api/", "docs", "openapi.json", "redoc")):
+        raise HTTPException(status_code=404, detail="not found")
+    root = FRONTEND_ROOT.resolve()
+    candidate = (FRONTEND_ROOT / full_path).resolve()
+    if root in candidate.parents and candidate.is_file():
+        return FileResponse(candidate)
+    built = FRONTEND_ROOT / "dist" / "index.html"
+    return FileResponse(built if built.exists() else FRONTEND_ROOT / "index.html")

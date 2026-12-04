@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import UiIcon from './ui/UiIcon.vue'
+import { api } from '../api/client'
 
 const emit = defineEmits(['notify'])
 
@@ -56,15 +57,6 @@ watch([search, statusFilter, categoryFilter], () => { page.value = 1 })
 watch(pageCount, count => { page.value = Math.min(page.value, count) })
 const processingCount = computed(() => (stats.value.processing || 0) + (stats.value.indexing || 0))
 
-async function api(path, options = {}) {
-  const response = await fetch(path, options)
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    const detail = data.detail
-    throw new Error(typeof detail === 'object' ? (detail.message || JSON.stringify(detail)) : (detail || '请求失败'))
-  }
-  return data
-}
 
 function notify(message, type = 'success') { emit('notify', { message, type }) }
 

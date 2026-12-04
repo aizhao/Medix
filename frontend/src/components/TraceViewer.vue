@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import UiIcon from './ui/UiIcon.vue'
+import { api } from '../api/client'
 
 const emit = defineEmits(['notify'])
 const traces = ref([])
@@ -8,12 +9,6 @@ const selected = ref(null)
 const loading = ref(false)
 const kindFilter = ref('all')
 
-async function api(path, options = {}) {
-  const response = await fetch(path, options)
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(data.detail || '请求失败')
-  return data
-}
 
 async function load() {
   loading.value = true

@@ -79,6 +79,7 @@ MediX 是一个 Python、FastAPI 与 Vue 3 构建的医学 AI 应用。它将急
 ### 产品化 Web 工作台
 
 - 账号体系：用户名+密码注册登录、PBKDF2 哈希、JWT、管理员重置密码与登录失败限流。
+- 前端登录页与路由守卫：Vue Router + Pinia + TypeScript 管理登录态和令牌，未登录访问受保护页面自动跳转登录；后端为 history 路由提供 SPA 回退。
 - 数据归属：会话、记忆、文档、分析与轨迹均按用户隔离，旧匿名数据在首次启动时迁移给管理员。
 - SSE 工作流状态、增量答案呈现、停止请求和 Markdown 渲染。
 - 会话创建、搜索、重命名、删除与历史回答证据回看。
@@ -526,7 +527,7 @@ MiniBench 现配套 `medix_qa_bench_v0.1`：16 条人工核验种子题覆盖 FD
 
 | 层级 | 技术 | 用途 | 选择理由 |
 |---|---|---|---|
-| 前端 | Vue 3、Vite、原生 CSS | 聊天、证据、知识库运营 | 依赖轻，适合快速产品化 |
+| 前端 | Vue 3、Vue Router、Pinia、TypeScript、Vite | 登录鉴权、聊天、证据、知识库运营 | 类型化状态与路由，便于多页面工作台演进 |
 | API | FastAPI、Uvicorn、Pydantic | REST、SSE、OpenAPI | 异步友好、类型清晰 |
 | Agent | Python asyncio、OpenAI Tools | Agent Loop 与并行 Worker | 与现有 LLM 生态兼容 |
 | LLM | OpenAI-compatible API | 路由、任务拆分、综合和核验 | 可替换供应商与模型 |
