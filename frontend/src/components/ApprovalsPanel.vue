@@ -80,6 +80,7 @@ async function decide(item, verdict) {
 const pending = computed(() => requests.value.filter(item => item.status === 'pending'))
 const decided = computed(() => requests.value.filter(item => item.status !== 'pending'))
 const statusLabel = { pending: '待审批', approved: '已批准', rejected: '已拒绝', expired: '已过期' }
+const eventLabels = { request: '发起', decision: '决定' }
 
 function formatTime(ts) {
   return ts ? new Date(ts * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'
@@ -171,9 +172,9 @@ onMounted(load)
           <thead><tr><th>事件</th><th>请求</th><th>状态</th><th>操作者</th><th>时间</th></tr></thead>
           <tbody>
             <tr v-for="(entry, index) in audit.slice().reverse()" :key="index">
-              <td>{{ entry.event }}</td>
+              <td>{{ eventLabels[entry.event] || entry.event }}</td>
               <td class="ws-mono">{{ entry.request_id }}</td>
-              <td><span :class="['ws-badge', entry.status]">{{ statusLabel[entry.status] || entry.status }}</span></td>
+              <td><span v-if="entry.status" :class="['ws-badge', entry.status]">{{ statusLabel[entry.status] || entry.status }}</span><span v-else>—</span></td>
               <td>{{ entry.by }}</td>
               <td>{{ formatTime(entry.at) }}</td>
             </tr>

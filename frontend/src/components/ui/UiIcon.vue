@@ -25,6 +25,9 @@ const paths = {
   sparkle: 'm12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z',
   stop: 'M6 6h12v12H6z',
   external: 'M14 3h7v7 M21 3 10 14 M10 3H3v18h18v-7',
+  chart: 'M4 20V10 M10 20V4 M16 20v-7 M22 20H2',
+  archive: 'M3 4h18v4H3z M5 8v12h14V8 M9 12h6',
+  gantt: 'M2 4v16 M5 7h9 M5 12h15 M5 17h6',
 }
 </script>
 <template><svg :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path :d="paths[name] || paths.file" /></svg></template>

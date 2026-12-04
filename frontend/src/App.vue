@@ -1,6 +1,10 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import KnowledgeBase from './components/KnowledgeBase.vue'
+import AnalysisPanel from './components/AnalysisPanel.vue'
+import ArchivePanel from './components/ArchivePanel.vue'
+import ApprovalsPanel from './components/ApprovalsPanel.vue'
+import TraceViewer from './components/TraceViewer.vue'
 import UiIcon from './components/ui/UiIcon.vue'
 import PromptBar from './components/ui/PromptBar.vue'
 import ThinkingState from './components/ui/ThinkingState.vue'
@@ -34,6 +38,10 @@ const gateLabel = computed(() => ({ passed: '已通过校验', refused: '证据�
 const navItems = [
   { id: 'chat', label: '临床问答', icon: 'chat' },
   { id: 'knowledge', label: '知识库', icon: 'library' },
+  { id: 'analysis', label: '数据分析', icon: 'chart' },
+  { id: 'archives', label: '档案分析', icon: 'archive' },
+  { id: 'approvals', label: '审批中心', icon: 'shield' },
+  { id: 'traces', label: '轨迹可视化', icon: 'gantt' },
   { id: 'operations', label: '运行监控', icon: 'activity' }
 ]
 
@@ -282,6 +290,10 @@ watch(activeView, value => { window.localStorage.setItem('medix-active-view', va
         </aside>
       </section>
       <KnowledgeBase v-else-if="activeView === 'knowledge'" @notify="showToast" />
+      <AnalysisPanel v-else-if="activeView === 'analysis'" @notify="showToast" />
+      <ArchivePanel v-else-if="activeView === 'archives'" @notify="showToast" />
+      <ApprovalsPanel v-else-if="activeView === 'approvals'" @notify="showToast" />
+      <TraceViewer v-else-if="activeView === 'traces'" @notify="showToast" />
       <section v-else class="page-content ops-page">
         <div class="page-heading"><div><div class="welcome-label">WORKSPACE HEALTH</div><h1>运行监控</h1><p>查看当前服务连接、知识库状态与持久化配置。</p></div><button class="secondary-button" @click="checkHealth"><UiIcon name="refresh" :size="16" />重新检查</button></div>
         <div class="ops-banner"><div><span class="health-pill" :class="health"><i></i>API 连接</span><h2>{{ health === 'ok' ? '服务可连接' : health === 'checking' ? '正在检查连接' : '无法连接服务' }}</h2><p>{{ readiness?.status === 'ok' ? '数据库、上传目录和模型密钥配置检查通过。' : '依赖检查尚未全部通过，请查看下方状态。' }}</p></div><UiIcon name="activity" :size="44" /></div>
