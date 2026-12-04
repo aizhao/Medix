@@ -15,6 +15,7 @@ interface TaskStep {
 interface Artifact {
   id: string
   name: string
+  kind?: string
   mime_type?: string
   size_bytes?: number
   metadata?: Record<string, unknown>
@@ -80,6 +81,7 @@ const modeLabels: Record<string, string> = {
 
 const runningCount = computed(() => tasks.value.filter(task => !terminal.has(task.status)).length)
 const visibleTasks = computed(() => tasks.value)
+const deliverables = computed(() => (selected.value?.artifacts || []).filter(item => item.kind !== 'input'))
 
 function statusLabel(status: string): string { return statusLabels[status] || status }
 function statusKey(status: string): string { return statusTone[status] || 'muted' }
@@ -272,10 +274,10 @@ watch(() => route.params.taskId, loadFromRoute)
           </div>
         </div>
 
-        <div v-if="selected.artifacts?.length" class="detail-section">
+        <div v-if="deliverables.length" class="detail-section">
           <h3>交付物</h3>
           <div class="artifact-list">
-            <button v-for="artifact in selected.artifacts" :key="artifact.id" :disabled="downloading === artifact.id" @click="downloadArtifact(artifact)">
+            <button v-for="artifact in deliverables" :key="artifact.id" :disabled="downloading === artifact.id" @click="downloadArtifact(artifact)">
               <span class="artifact-name">{{ artifact.name }}</span>
               <span class="artifact-desc">{{ artifact.metadata?.description || artifact.mime_type }}</span>
             </button>

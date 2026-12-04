@@ -1,9 +1,11 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import UiIcon from './ui/UiIcon.vue'
 import { api } from '../api/client'
 
 const emit = defineEmits(['notify'])
+const router = useRouter()
 
 const documents = ref([])
 const stats = ref({})
@@ -133,6 +135,23 @@ async function confirmAction() {
   try { await confirmState.action?.(); confirmState.open = false }
   catch (error) { notify(error.message, 'error') }
   finally { confirmState.busy = false }
+}
+
+async function analyzeDocument(doc) {
+  try {
+    const task = await api('/api/v1/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'document',
+        message: `分析文档《${doc.filename}》的结构与内容`,
+        title: `文档分析 · ${doc.filename}`,
+        document_id: doc.id,
+      }),
+    })
+    notify('已创建文档分析任务')
+    router.push(`/tasks/${task.id}`)
+  } catch (error) { notify(error.message, 'error') }
 }
 
 async function deleteDocument(doc) {
@@ -277,7 +296,7 @@ onUnmounted(() => window.clearInterval(pollTimer))
         <div class="document-identity"><input v-model="selectedIds" type="checkbox" :value="doc.id" :aria-label="`选择 ${doc.filename}`"><span class="file-badge" :data-kind="fileKind(doc)">{{ fileKind(doc) }}</span><div><button class="document-name" :title="doc.filename" @click="previewDoc = doc">{{ doc.filename }}</button><p>{{ categoryLabel(doc.category) }} · {{ doc.publisher || '内部资料' }} · {{ formatBytes(doc.size_bytes) }} · v{{ doc.version || 1 }}</p><div class="document-tags"><span v-for="tag in doc.tags" :key="tag">{{ tag }}</span></div></div></div>
         <div class="document-status"><span class="status-dot" :class="doc.status"></span><div><b>{{ statusLabel(doc.status) }}</b><small>{{ stageLabel(doc.current_stage) }}</small><em v-if="doc.error_message">{{ doc.error_message }}</em></div></div>
         <div class="document-progress"><div><i :style="{ width: `${Math.min(100, doc.progress || 0)}%` }"></i></div><span>{{ doc.progress || 0 }}%</span><small :class="{ 'count-warning': doc.total_chunks && doc.indexed_chunks > doc.total_chunks }">{{ doc.total_chunks ? (doc.indexed_chunks > doc.total_chunks ? '历史向量数不一致，请重新生成' : `${doc.indexed_chunks || 0}/${doc.total_chunks} 个切片已入库`) : formatTime(doc.updated_at) }}</small></div>
-        <div class="document-actions"><button @click="previewDoc = doc">原文</button><button v-if="doc.total_chunks" @click="chunkQuery = ''; openChunks(doc)">切片</button><button v-if="doc.status === 'uploaded'" class="action-main" :disabled="actionIds.includes(doc.id)" @click="prepare(doc)">解析并切片</button><button v-else-if="doc.status === 'parsed'" class="action-main" :disabled="actionIds.includes(doc.id)" @click="indexDoc(doc)">生成向量</button><button v-else-if="doc.status === 'failed' || doc.status === 'interrupted'" class="action-main" :disabled="actionIds.includes(doc.id)" @click="retry(doc)">重试</button><details class="row-menu"><summary aria-label="更多文档操作">···</summary><div><button @click="openEditor(doc)">编辑信息</button><button @click="openJobs(doc)">任务记录</button><button v-if="doc.total_chunks" @click="reparse(doc)">重新解析</button><button v-if="doc.status === 'indexed'" @click="indexDoc(doc, true)">重新生成向量</button><a :href="`/api/v1/knowledge/documents/${doc.id}/file`" download>下载原文件</a><button class="danger-text" @click="deleteDocument(doc)">删除文档</button></div></details></div>
+        <div class="document-actions"><button @click="previewDoc = doc">原文</button><button v-if="doc.total_chunks" @click="chunkQuery = ''; openChunks(doc)">切片</button><button v-if="doc.status === 'uploaded'" class="action-main" :disabled="actionIds.includes(doc.id)" @click="prepare(doc)">解析并切片</button><button v-else-if="doc.status === 'parsed'" class="action-main" :disabled="actionIds.includes(doc.id)" @click="indexDoc(doc)">生成向量</button><button v-else-if="doc.status === 'failed' || doc.status === 'interrupted'" class="action-main" :disabled="actionIds.includes(doc.id)" @click="retry(doc)">重试</button><details class="row-menu"><summary aria-label="更多文档操作">···</summary><div><button @click="openEditor(doc)">编辑信息</button><button @click="analyzeDocument(doc)">文档分析</button><button @click="openJobs(doc)">任务记录</button><button v-if="doc.total_chunks" @click="reparse(doc)">重新解析</button><button v-if="doc.status === 'indexed'" @click="indexDoc(doc, true)">重新生成向量</button><a :href="`/api/v1/knowledge/documents/${doc.id}/file`" download>下载原文件</a><button class="danger-text" @click="deleteDocument(doc)">删除文档</button></div></details></div>
       </article>
     </div>
 

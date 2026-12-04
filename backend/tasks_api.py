@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import os
+import re
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -26,6 +30,10 @@ MODE_BUDGETS = {
     "health": (4, 120_000),
 }
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+FILE_MODES = {"document", "data"}
+WORKSPACE_ROOT = Path(os.getenv("MEDIX_WORKSPACE_DIR", "data/workspace"))
+UPLOAD_DIR = WORKSPACE_ROOT / "uploads"
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
 class CreateTaskRequest(BaseModel):
@@ -33,6 +41,8 @@ class CreateTaskRequest(BaseModel):
     session_id: Optional[str] = None
     mode: str = "quick"
     title: Optional[str] = None
+    upload_id: Optional[str] = None
+    document_id: Optional[int] = None
 
 
 class TaskNoteRequest(BaseModel):
@@ -45,6 +55,89 @@ def _store(request: Request) -> SQLiteStore:
 
 def _runner(request: Request):
     return getattr(request.app.state, "task_runner", None)
+
+
+def _safe_upload_id(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value or ""):
+        raise HTTPException(status_code=400, detail="非法上传标识")
+    return value
+
+
+def _load_upload(upload_id: str, owner_id: str) -> Dict[str, Any]:
+    folder = UPLOAD_DIR / _safe_upload_id(upload_id)
+    meta_path = folder / "meta.json"
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="上传文件不存在") from exc
+    if str(meta.get("owner_id") or "") not in {"", owner_id}:
+        raise HTTPException(status_code=403, detail="无权使用该上传文件")
+    source = Path(str(meta.get("path") or ""))
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="上传文件已失效")
+    return meta
+
+
+def _source_for_task(payload: CreateTaskRequest, store: SQLiteStore, owner_id: str) -> Optional[Dict[str, Any]]:
+    """Resolve an upload/document reference into an input artifact payload."""
+    if payload.upload_id:
+        meta = _load_upload(payload.upload_id, owner_id)
+        return {
+            "kind": "input",
+            "name": str(meta.get("filename") or "upload.bin"),
+            "path": str(meta.get("path")),
+            "mime_type": str(meta.get("mime_type") or "application/octet-stream"),
+            "size_bytes": int(meta.get("size_bytes") or 0),
+            "metadata": {"source": "upload", "upload_id": payload.upload_id},
+        }
+    if payload.document_id is not None:
+        document = store.get_document(int(payload.document_id), owner_id=owner_id)
+        if document is None:
+            raise HTTPException(status_code=404, detail="知识库文档不存在")
+        return {
+            "kind": "input",
+            "name": str(document.get("filename") or "document"),
+            "path": str(document.get("path") or ""),
+            "mime_type": str(document.get("mime_type") or "application/octet-stream"),
+            "size_bytes": int(document.get("size_bytes") or 0),
+            "metadata": {"source": "document", "document_id": int(payload.document_id)},
+        }
+    return None
+
+
+@router.post("/uploads")
+async def upload_task_file(request: Request, file: UploadFile = File(...)) -> Dict[str, Any]:
+    """Store a file for a document/data task and return an opaque upload id."""
+    owner_id = resolve_owner(request)
+    name = Path(file.filename or "upload.bin").name
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="文件为空")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="文件超过 20MB 上限")
+    upload_id = uuid.uuid4().hex
+    folder = UPLOAD_DIR / upload_id
+    folder.mkdir(parents=True, exist_ok=True)
+    suffix = Path(name).suffix.lower()[:20]
+    source = folder / f"source{suffix}"
+    source.write_bytes(raw)
+    mime = file.content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
+    meta = {
+        "id": upload_id,
+        "owner_id": owner_id,
+        "filename": name,
+        "path": str(source),
+        "mime_type": mime,
+        "size_bytes": len(raw),
+        "created_at": time.time(),
+    }
+    (folder / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {
+        "upload_id": upload_id,
+        "filename": name,
+        "mime_type": mime,
+        "size_bytes": len(raw),
+    }
 
 
 def _owned_task(request: Request, task_id: str, owner_id: str) -> Dict[str, Any]:
@@ -61,8 +154,20 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Dict[str,
     if mode not in MODES:
         raise HTTPException(status_code=422, detail=f"未知任务模式: {mode}")
     store = _store(request)
+    if mode in FILE_MODES and not (payload.upload_id or payload.document_id is not None):
+        raise HTTPException(status_code=422, detail="文档/数据任务需要先上传文件")
+    if mode not in FILE_MODES and (payload.upload_id or payload.document_id is not None):
+        raise HTTPException(status_code=422, detail="仅文档/数据任务支持附件")
+    source = _source_for_task(payload, store, owner_id)
     session_id = payload.session_id or ""
-    title = (payload.title or payload.message).strip()[:60]
+    title = (payload.title or "").strip()
+    if not title:
+        if source is not None:
+            label = "文档分析" if mode == "document" else "数据分析"
+            title = f"{label} · {source['name']}"[:60]
+        else:
+            title = payload.message.strip()[:60]
+    title = title[:60]
     if session_id:
         session_owner = store.get_session_owner(session_id)
         if session_owner is not None and session_owner != owner_id:
@@ -79,6 +184,11 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Dict[str,
         budget_ms=budget_ms,
     )
     store.append_task_event(task["id"], "task_created", {"mode": mode, "title": title})
+    if source is not None:
+        store.add_task_artifact(task["id"], **source)
+        store.append_task_event(task["id"], "input_attached", {
+            "name": source["name"], "mime_type": source["mime_type"], "size_bytes": source["size_bytes"],
+        })
     runner = _runner(request)
     if runner is not None:
         runner.submit(task["id"])

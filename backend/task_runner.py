@@ -49,6 +49,8 @@ class TaskRunner:
         self.max_parallel = max(1, int(max_parallel))
         self.cassette = TaskCassette(cassette_dir or os.getenv("MEDIX_CASSETTE_DIR", "data/cassettes"))
         self._research_template = research_template
+        self._document_template: Optional[Any] = None
+        self._data_template: Optional[Any] = None
         self._running: Dict[str, asyncio.Task] = {}
 
     def submit(self, task_id: str) -> None:
@@ -95,11 +97,39 @@ class TaskRunner:
             self._research_template = ResearchTemplate()
         return self._research_template
 
+    @property
+    def document_template(self) -> Any:
+        if self._document_template is None:
+            from knowledge.document_task import DocumentTemplate
+            self._document_template = DocumentTemplate()
+        return self._document_template
+
+    @property
+    def data_template(self) -> Any:
+        if self._data_template is None:
+            from knowledge.data_task import DataTemplate
+            self._data_template = DataTemplate()
+        return self._data_template
+
+    def _template_for(self, mode: str) -> Optional[Any]:
+        if mode == "research":
+            return self.research_template
+        if mode == "document":
+            return self.document_template
+        if mode == "data":
+            return self.data_template
+        return None
+
+    def _source_artifact(self, task_id: str) -> Dict[str, Any]:
+        for artifact in self.store.list_task_artifacts(task_id):
+            if artifact.get("kind") == "input":
+                return artifact
+        return {}
+
     def _build_plan(self, task: Dict[str, Any]) -> TaskPlan:
-        if str(task.get("mode")) == "research":
-            return self.research_template.build_plan(task)
-        # Document/Data replace this single-step plan with their own DAG
-        # templates; the runner contract stays the same.
+        template = self._template_for(str(task.get("mode")))
+        if template is not None:
+            return template.build_plan(task)
         return TaskPlan(
             task_id=str(task["id"]),
             goal=str(task["title"]),
@@ -207,6 +237,21 @@ class TaskRunner:
                     )
                     if self.cassette.mode == "record" and isinstance(result, dict):
                         self.cassette.save_step(task_id, step.id, result)
+                elif str(task["mode"]) in {"document", "data"}:
+                    template = self._template_for(str(task["mode"]))
+                    source = self._source_artifact(task_id)
+                    result = await template.handle_step(
+                        step,
+                        inputs,
+                        source_path=str(source.get("path") or ""),
+                        source_name=str(source.get("name") or ""),
+                        task_id=task_id,
+                        question=str(task["input"]),
+                        token_sink=token_sink,
+                        event_sink=event_sink,
+                    )
+                    if self.cassette.mode == "record" and isinstance(result, dict):
+                        self.cassette.save_step(task_id, step.id, result)
                 else:
                     result = await self.coordinator_provider().process(
                         question=step.task,
@@ -309,6 +354,9 @@ class TaskRunner:
         registration entirely.
         """
         if str(task.get("mode")) != "research":
+            artifacts = result.get("artifacts")
+            if str(task.get("mode")) in {"document", "data"} and artifacts:
+                return list(artifacts), []
             return None, []
         try:
             from knowledge.research_deliverables import build_research_deliverables
@@ -345,7 +393,7 @@ class TaskRunner:
             "used_tools": used_tools,
             "budget": budget.snapshot(),
         }
-        for key in ("evidence_gate", "conflicts", "evidence_level", "confidence", "evidence_trace", "suggestions"):
+        for key in ("evidence_gate", "conflicts", "evidence_level", "confidence", "evidence_trace", "suggestions", "artifacts"):
             if key in last:
                 result[key] = last[key]
         return result

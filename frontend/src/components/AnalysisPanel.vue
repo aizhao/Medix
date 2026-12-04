@@ -1,9 +1,11 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import UiIcon from './ui/UiIcon.vue'
 import { api } from '../api/client'
 
 const emit = defineEmits(['notify'])
+const router = useRouter()
 const history = ref([])
 const current = ref(null)
 const loading = ref(false)
@@ -38,10 +40,19 @@ async function onFile(event) {
   try {
     const form = new FormData()
     form.append('file', file)
-    const record = await api('/api/v1/workspace/analysis', { method: 'POST', body: form })
-    current.value = record
-    emit('notify', { message: `已完成分析：${record.result?.row_count ?? 0} 行 × ${record.result?.headers?.length ?? 0} 列` })
-    await load()
+    const upload = await api('/api/v1/tasks/uploads', { method: 'POST', body: form })
+    const task = await api('/api/v1/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'data',
+        message: `分析数据表 ${file.name}`,
+        title: `数据分析 · ${file.name}`,
+        upload_id: upload.upload_id,
+      }),
+    })
+    emit('notify', { message: '已创建数据分析任务' })
+    router.push(`/tasks/${task.id}`)
   } catch (error) {
     emit('notify', { message: error.message, type: 'error' })
   } finally {
@@ -110,7 +121,7 @@ onMounted(load)
       <div>
         <div class="ws-eyebrow">DATA WORKBENCH</div>
         <h1>数据分析</h1>
-        <p>上传 CSV / TSV 表格，自动推断列类型、统计分布与相关性，并导出 Word 报告或 Excel 工作簿。</p>
+        <p>上传 CSV / TSV 表格即可创建数据分析任务：自动推断列类型、统计分布与相关性，并产出 Word 报告、Markdown 与 Excel 工作簿。</p>
       </div>
       <div class="ws-heading-actions">
         <button class="ws-btn" :disabled="loading" @click="load"><UiIcon name="refresh" :size="14" />刷新</button>
@@ -118,11 +129,11 @@ onMounted(load)
     </div>
 
     <div class="ws-dropzone">
-      <b>{{ uploading ? '正在分析…' : '上传表格数据' }}</b>
+      <b>{{ uploading ? '正在创建任务…' : '上传表格数据' }}</b>
       <p>支持 .csv / .tsv / .txt，最大 20MB。文件仅保存在本服务的数据卷中。</p>
       <input ref="fileInput" type="file" accept=".csv,.tsv,.txt,.tab" @change="onFile">
       <button class="ws-btn ws-btn-primary" :disabled="uploading" @click="fileInput?.click()">
-        <UiIcon name="upload" :size="14" />{{ uploading ? '分析中…' : '选择文件' }}
+        <UiIcon name="upload" :size="14" />{{ uploading ? '创建中…' : '选择文件' }}
       </button>
     </div>
 
