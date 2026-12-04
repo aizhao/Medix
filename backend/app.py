@@ -23,6 +23,7 @@ from agents import SwarmCoordinator
 from .auth import auth_required, resolve_owner, router as auth_router
 from .schemas import ChatRequest, ChatResponse, SessionMessage, SessionResponse
 from .storage import SQLiteStore
+from .task_runner import TaskRunner
 from .tasks_api import router as tasks_router
 from .workspace_api import claim_workspace_data, record_chat_trace, router as workspace_router
 
@@ -81,14 +82,26 @@ async def recover_ingestion_state() -> None:
         if admin:
             store.claim_anonymous_data(admin["id"])
             claim_workspace_data(admin["id"])
+    if os.getenv("MEDIX_TASK_RUNNER", "1").strip().lower() not in {"0", "false", "off"}:
+        app.state.task_runner = TaskRunner(
+            store,
+            lambda: _coordinator(app),
+            checkpoint_dir=str(PROJECT_ROOT / "data" / "checkpoints"),
+            max_parallel=_positive_int_env("MEDIX_TASK_PARALLEL", 1),
+        )
+
+
+def _coordinator(app: FastAPI) -> SwarmCoordinator:
+    if not hasattr(app.state, "coordinator"):
+        app.state.coordinator = SwarmCoordinator(conversation_store=app.state.store)
+    return app.state.coordinator
 
 
 def _state(request: Request) -> Dict[str, Any]:
-    if not hasattr(request.app.state, "coordinator"):
+    if not hasattr(request.app.state, "store"):
         request.app.state.store = SQLiteStore()
-        request.app.state.coordinator = SwarmCoordinator(conversation_store=request.app.state.store)
     return {
-        "coordinator": request.app.state.coordinator,
+        "coordinator": _coordinator(request.app),
         "store": request.app.state.store,
     }
 

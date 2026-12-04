@@ -29,6 +29,10 @@ def _store(request: Request) -> SQLiteStore:
     return request.app.state.store
 
 
+def _runner(request: Request):
+    return getattr(request.app.state, "task_runner", None)
+
+
 def _owned_task(request: Request, task_id: str, owner_id: str) -> Dict[str, Any]:
     task = _store(request).get_task(task_id, owner_id=owner_id)
     if task is None:
@@ -58,6 +62,9 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Dict[str,
         input_text=payload.message,
     )
     store.append_task_event(task["id"], "task_created", {"mode": mode, "title": title})
+    runner = _runner(request)
+    if runner is not None:
+        runner.submit(task["id"])
     return task
 
 
@@ -146,6 +153,9 @@ async def cancel_task(task_id: str, request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=409, detail=f"当前状态不可取消: {task['status']}")
     updated = store.update_task_status(task_id, "cancelled", owner_id=owner_id)
     store.append_task_event(task_id, "task_cancelled", {"source": "api"})
+    runner = _runner(request)
+    if runner is not None:
+        runner.cancel_local(task_id)
     return updated or task
 
 
@@ -161,6 +171,9 @@ async def rerun_task(task_id: str, request: Request) -> Dict[str, Any]:
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     store.append_task_event(task_id, "task_created", {"mode": task["mode"], "title": task["title"], "rerun": True})
+    runner = _runner(request)
+    if runner is not None:
+        runner.submit(task_id)
     return task
 
 

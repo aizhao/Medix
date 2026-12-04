@@ -93,6 +93,7 @@ MediX 是一个 Python、FastAPI 与 Vue 3 构建的医学 AI 应用。它将急
 
 ### 任务导向智能体基础设施
 
+- 任务运行器：一条消息即一个任务，状态机（排队/运行/暂停/等待审批/完成/失败/取消/中断）、步骤、带序号事件与交付物四表持久化；TaskRunner 经 Runtime DAG 执行，按任务预算记账，超限降级交付，取消在步骤边界生效。
 - Deep Agent Runtime：LLM 生成结构化 DAG 计划（确定性校验依赖与无环、失败带反馈重试），按拓扑批次并发执行，联合 token/工具/时间预算，JSON Checkpoint 断点恢复。
 - 上下文工程：token 预算管理、优先级排序、最新用户消息固定、头尾抽取压缩、字符 2-gram 相似去重与 LRU 工具结果卸载。
 - Skill 渐进式加载与 MCP 网关：Skill 首次调用时才解析工厂，工具白名单缓存；MCP 服务经 HTTP JSON-RPC 接入并转成 OpenAI tools 格式。
@@ -570,6 +571,8 @@ medix-agent-swarm/
 | `MEDIX_JWT_SECRET` | 生产必需 | 空 | JWT 签名密钥；留空时开发环境生成 `data/.secrets/jwt_secret` |
 | `MEDIX_JWT_TTL_HOURS` | 否 | `168` | 登录令牌有效期（小时） |
 | `MEDIX_REQUIRE_AUTH` | 否 | `0` | 设为 `1` 后全部业务接口要求登录；前端登录页上线后开启 |
+| `MEDIX_TASK_RUNNER` | 否 | `1` | 进程内任务执行器开关；`0` 仅保留任务 API |
+| `MEDIX_TASK_PARALLEL` | 否 | `1` | 单个任务计划步骤的最大并发数 |
 | `MEDIX_DB_PATH` | 否 | `data/medix.db` | SQLite 文件路径 |
 | `MEDIX_REDIS_URL` | 否 | `redis://localhost:6379/0` | 预留 Redis 地址；当前主 API 尚未读取该变量 |
 | `MEDIX_CORS_ORIGINS` | 否 | 空（仅同源） | 逗号分隔的允许跨域来源；留空不启用 CORS |

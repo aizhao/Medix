@@ -1,0 +1,257 @@
+"""TaskRunner: executes queued tasks through the Deep Agent Runtime.
+
+The runner owns the lifecycle of a task in the API process:
+- drives the deterministic DAG executor (budget, batches, checkpoint);
+- mirrors runtime progress into task_steps and replayable task_events;
+- honours cancel/pause at step boundaries;
+- degrades gracefully when the budget is exhausted instead of hanging.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, Optional
+
+from loguru import logger
+
+from agents.runtime.budget_manager import BudgetManager
+from agents.runtime.checkpoint import CheckpointStore
+from agents.runtime.executor import ExecutionReport, TaskExecutor
+from agents.runtime.planner import TaskPlan, TaskStep, validate_plan
+
+from .storage import SQLiteStore
+
+CoordinatorProvider = Callable[[], Any]
+TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+ANSWER_EVENT_CHARS = 200
+
+
+class TaskCancelled(BaseException):
+    """Raised at a step boundary when the task is cancelled by the user."""
+
+
+class TaskRunner:
+    def __init__(
+        self,
+        store: SQLiteStore,
+        coordinator_provider: CoordinatorProvider,
+        checkpoint_dir: str = "data/checkpoints",
+        max_parallel: int = 1,
+    ):
+        self.store = store
+        self.coordinator_provider = coordinator_provider
+        self.checkpoint_dir = str(checkpoint_dir)
+        self.max_parallel = max(1, int(max_parallel))
+        self._running: Dict[str, asyncio.Task] = {}
+
+    def submit(self, task_id: str) -> None:
+        existing = self._running.get(task_id)
+        if existing is not None and not existing.done():
+            existing.add_done_callback(lambda _: self.submit(task_id))
+            return
+        task = asyncio.create_task(self._run(task_id), name=f"medix-task-{task_id}")
+        self._running[task_id] = task
+        task.add_done_callback(lambda _: self._running.pop(task_id, None))
+
+    def is_running(self, task_id: str) -> bool:
+        task = self._running.get(task_id)
+        return task is not None and not task.done()
+
+    def cancel_local(self, task_id: str) -> None:
+        task = self._running.get(task_id)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _emit(self, task_id: str, event_type: str, payload: Optional[Dict[str, Any]] = None) -> None:
+        try:
+            self.store.append_task_event(task_id, event_type, payload or {})
+        except Exception as exc:  # noqa: BLE001 - progress must never break execution
+            logger.warning(f"任务 {task_id} 事件写入失败: {exc}")
+
+    def _build_plan(self, task: Dict[str, Any]) -> TaskPlan:
+        # Research/Document/Data replace this single-step plan with their own
+        # DAG templates; the runner contract stays the same.
+        return TaskPlan(
+            task_id=str(task["id"]),
+            goal=str(task["title"]),
+            steps=[TaskStep(id="answer", task=str(task["input"]))],
+        )
+
+    async def _wait_until_runnable(self, task_id: str) -> None:
+        while True:
+            current = self.store.get_task(task_id)
+            if current is None or current["status"] == "cancelled":
+                raise TaskCancelled()
+            status = str(current["status"])
+            if status in {"paused", "waiting_approval"}:
+                await asyncio.sleep(0.5)
+                continue
+            if status == "running":
+                return
+            raise TaskCancelled()
+
+    async def _run(self, task_id: str) -> None:
+        task = self.store.get_task(task_id)
+        if task is None or task["status"] != "queued":
+            return
+        try:
+            task = self.store.update_task_status(task_id, "running")
+        except ValueError:
+            return
+        if task is None:
+            return
+        self._emit(task_id, "task_started", {"mode": task["mode"]})
+        used_tools = int(task.get("used_tools") or 0)
+        budget = BudgetManager(
+            tool_call_limit=int(task["budget_tools"]),
+            time_limit_seconds=int(task["budget_ms"]) / 1000.0,
+        )
+        budget.on_warning = lambda name, message: self._emit(task_id, "budget_warning", {"name": name, "message": message})
+        executor = TaskExecutor(
+            max_parallel=self.max_parallel,
+            fail_fast=True,
+            budget=budget,
+            checkpoint_store=CheckpointStore(str(Path(self.checkpoint_dir))),
+        )
+        plan = self._build_plan(task)
+        issues = validate_plan(plan)
+        if issues:
+            self._finish_failed(task, f"计划校验失败: {'; '.join(issues)}")
+            return
+        self._emit(task_id, "plan_created", {"goal": plan.goal, "steps": [step.id for step in plan.steps]})
+
+        if task.get("session_id"):
+            self.store.append_message(
+                str(task["session_id"]), "user", str(task["input"]), owner_id=str(task["owner_id"]),
+                metadata={"source": "task_input", "task_id": task_id},
+            )
+
+        buffer: list[str] = []
+
+        def flush_answers() -> None:
+            if buffer:
+                self._emit(task_id, "answer_delta", {"text": "".join(buffer)})
+                buffer.clear()
+
+        async def token_sink(text: str) -> None:
+            if not text:
+                return
+            buffer.append(text)
+            if sum(len(item) for item in buffer) >= ANSWER_EVENT_CHARS:
+                flush_answers()
+
+        async def event_sink(stage: str, data: Dict[str, Any]) -> None:
+            self._emit(task_id, "stage", {"stage": stage, **data})
+
+        async def handler(step: TaskStep, inputs: Dict[str, Any]) -> Dict[str, Any]:
+            nonlocal used_tools
+            await self._wait_until_runnable(task_id)
+            row = self.store.add_task_step(
+                task_id, kind="step", name=step.task[:80], input={"plan_step": step.id, "depends_on": step.depends_on}
+            )
+            self._emit(task_id, "step_started", {"step_id": row["id"], "plan_step": step.id, "name": row["name"]})
+            started = time.perf_counter()
+            try:
+                result = await self.coordinator_provider().process(
+                    question=step.task,
+                    context={"task_id": task_id, "mode": task["mode"], "plan_step": step.id, "upstream": inputs},
+                    session_id=task.get("session_id") or None,
+                    enable_swarm=str(task["mode"]) != "quick",
+                    user_id=str(task["owner_id"]),
+                    token_sink=token_sink,
+                    event_sink=event_sink,
+                )
+            except asyncio.CancelledError:
+                self.store.update_task_step(row["id"], status="failed", error="任务已取消")
+                raise
+            except Exception as exc:  # noqa: BLE001 - surfaced through the task event
+                self.store.update_task_step(row["id"], status="failed", error=str(exc)[:2000])
+                self._emit(task_id, "step_failed", {"step_id": row["id"], "plan_step": step.id, "error": str(exc)[:500]})
+                raise
+            finally:
+                flush_answers()
+            tools = len(result.get("tool_results") or [])
+            if tools:
+                for _ in range(tools):
+                    budget.record_tool_call()
+                used_tools += tools
+                self.store.update_task_status(task_id, "running", used_tools=used_tools)
+            answer = str(result.get("answer") or "")
+            self.store.update_task_step(
+                row["id"],
+                status="completed",
+                output={"answer": answer[:4000], "citations": len(result.get("citations") or []), "tools": tools},
+            )
+            self._emit(
+                task_id,
+                "step_finished",
+                {"step_id": row["id"], "plan_step": step.id, "duration_ms": int((time.perf_counter() - started) * 1000), "tools": tools},
+            )
+            return result
+
+        try:
+            report = await executor.execute(plan, handler)
+        except TaskCancelled:
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - never leave the task stuck in running
+            self._finish_failed(task, str(exc))
+            return
+
+        result = self._assemble_result(task, report, budget, used_tools)
+        current = self.store.get_task(task_id)
+        if current is None or current["status"] == "cancelled":
+            return
+        if report.failed:
+            errors = [result.error for result in report.results.values() if result.step_id in report.failed and result.error]
+            self._finish_failed(task, errors[0] if errors else "任务执行失败")
+            return
+        if report.aborted:
+            result["degraded"] = True
+            result.setdefault("warnings", []).append("预算耗尽，已返回部分结果。")
+        self.store.update_task_status(
+            task_id,
+            "completed",
+            result=result,
+            used_tools=used_tools,
+            error="",
+        )
+        if task.get("session_id"):
+            self.store.append_message(
+                str(task["session_id"]), "assistant", str(result.get("answer") or ""), owner_id=str(task["owner_id"]),
+                metadata={"source": "task_response", "task_id": task_id, "mode": task["mode"], "degraded": bool(result.get("degraded"))},
+            )
+        self._emit(task_id, "task_completed", {"degraded": bool(result.get("degraded"))})
+
+    def _assemble_result(self, task: Dict[str, Any], report: ExecutionReport, budget: BudgetManager, used_tools: int) -> Dict[str, Any]:
+        outputs = [result.output for result in report.results.values() if result.success and isinstance(result.output, dict)]
+        last = outputs[-1] if outputs else {}
+        warnings = list(last.get("warnings") or [])
+        if report.failed:
+            warnings.append(f"失败步骤: {', '.join(report.failed)}")
+        if report.skipped:
+            warnings.append(f"跳过步骤: {', '.join(report.skipped)}")
+        return {
+            "answer": str(last.get("answer") or "任务未产出可用回答。"),
+            "mode": str(task["mode"]),
+            "citations": list(last.get("citations") or []),
+            "agents_involved": list(last.get("agents_involved") or []),
+            "warnings": warnings,
+            "steps": {
+                "succeeded": report.succeeded_count,
+                "failed": report.failed,
+                "skipped": report.skipped,
+            },
+            "used_tools": used_tools,
+            "budget": budget.snapshot(),
+        }
+
+    def _finish_failed(self, task: Dict[str, Any], error: str) -> None:
+        task_id = str(task["id"])
+        try:
+            self.store.update_task_status(task_id, "failed", error=error[:2000])
+        except ValueError as exc:
+            logger.warning(f"任务 {task_id} 无法标记失败: {exc}")
+        self._emit(task_id, "task_failed", {"error": error[:500]})
