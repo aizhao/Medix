@@ -33,7 +33,6 @@ const navItems = [...primaryNav, ...moreNav]
 const isHome = computed(() => route.path === '/')
 const notificationsOpen = ref(false)
 const settingsOpen = ref(false)
-const moreOpen = ref(moreNav.some(item => isActive(item)))
 
 const sidebarOpen = ref(false)
 const theme = ref(localStorage.getItem('medix-theme') || 'light')
@@ -135,7 +134,8 @@ watch(theme, value => {
 
 watch(() => route.path, () => {
   sidebarOpen.value = false
-  if (moreNav.some(item => isActive(item))) moreOpen.value = true
+  notificationsOpen.value = false
+  settingsOpen.value = false
 })
 
 onMounted(() => {
@@ -149,11 +149,11 @@ function homeToast(event: Event): void { showToast((event as CustomEvent).detail
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'home-shell': isHome }">
+  <div class="app-shell">
     <div v-if="sidebarOpen" class="sidebar-scrim" @click="sidebarOpen = false"></div>
     <aside class="app-sidebar" :class="{ 'is-open': sidebarOpen }" aria-label="主导航">
       <div class="brand"><div class="brand-mark"><UiIcon name="activity" :size="21" /></div><div><strong>MediX <span class="brand-beta">2.0</span></strong><span>医疗 AI 智能体工作台</span></div></div>
-      <button v-if="!isHome" class="new-chat" :disabled="sessions.busy" @click="startNew"><UiIcon name="plus" :size="17" />新建咨询<kbd>＋</kbd></button>
+      <button class="new-chat" :disabled="sessions.busy" @click="startNew"><UiIcon name="plus" :size="17" />新建咨询<kbd>＋</kbd></button>
       <div class="nav-label">工作空间</div>
       <nav class="primary-nav">
         <RouterLink v-for="item in primaryNav" :key="item.id" :to="item.to" custom v-slot="{ navigate }">
@@ -161,18 +161,8 @@ function homeToast(event: Event): void { showToast((event as CustomEvent).detail
             <UiIcon :name="item.icon" /><b>{{ item.label }}</b><UiIcon v-if="isActive(item)" name="chevron" :size="13" />
           </button>
         </RouterLink>
-        <button :class="['nav-item', 'nav-more-toggle', { active: moreNav.some(item => isActive(item)) }]" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">
-          <UiIcon name="panel" /><b>更多工具</b><UiIcon name="chevron" :size="13" :class="['nav-more-chevron', { open: moreOpen }]" />
-        </button>
-        <nav v-show="moreOpen" class="nav-more-group">
-          <RouterLink v-for="item in moreNav" :key="item.id" :to="item.to" custom v-slot="{ navigate }">
-            <button :class="['nav-item', { active: isActive(item) }]" :aria-current="isActive(item) ? 'page' : undefined" @click="navigate">
-              <UiIcon :name="item.icon" /><b>{{ item.label }}</b><UiIcon v-if="isActive(item)" name="chevron" :size="13" />
-            </button>
-          </RouterLink>
-        </nav>
       </nav>
-      <div v-if="!isHome" class="sidebar-section">
+      <div class="sidebar-section">
         <div class="section-label">最近会话<span>{{ sessions.items.length }}</span></div>
         <label class="sidebar-search"><UiIcon name="search" :size="15" /><input v-model="sessions.search" class="session-search" aria-label="搜索会话" placeholder="搜索会话…"></label>
         <div class="session-list">
@@ -213,7 +203,7 @@ function homeToast(event: Event): void { showToast((event as CustomEvent).detail
           <div v-else class="breadcrumb">工作空间 <UiIcon name="chevron" :size="12" /><span>{{ pageLabel }}</span></div>
         </div>
         <div class="top-actions">
-          <template v-if="!isHome"><button :class="['health-pill', health]" @click="checkHealth"><i></i>{{ healthLabel }}</button><span class="topbar-divider"></span></template>
+          <button :class="['health-pill', health]" @click="checkHealth"><i></i>{{ healthLabel }}</button><span class="topbar-divider"></span>
           <div class="notification-wrap">
             <button class="icon-button notification-button" aria-label="通知" :aria-expanded="notificationsOpen" @click="notificationsOpen = !notificationsOpen"><UiIcon name="bell" :size="19" /><i></i></button>
             <div v-if="notificationsOpen" class="notification-panel"><b>通知</b><p>暂无新通知</p></div>
@@ -241,37 +231,39 @@ function homeToast(event: Event): void { showToast((event as CustomEvent).detail
 </template>
 
 <style scoped>
-.home-shell .app-sidebar { width: 220px; background: var(--canvas); border-right: 1px solid var(--line); }
-.home-shell .brand { min-height: 82px; padding: 0 21px; border-bottom: 1px solid var(--line); }
-.home-shell .brand-mark { background: var(--ink); color: var(--surface); }
-.home-shell .brand strong { font-size: 20px; color: var(--ink); letter-spacing: -.03em; }
-.home-shell .brand-beta { margin-left: 4px; color: var(--ink-3); font-size: 12px; font-weight: 700; }
-.home-shell .brand > div:last-child > span { color: var(--ink-2); font-size: 10px; }
-.home-shell .nav-label { margin: 24px 0 9px; padding: 0 23px; color: var(--ink-3); font-size: 10px; }
-.home-shell .primary-nav { padding: 0 12px; gap: 4px; }
-.home-shell .nav-item { width: 100%; min-height: 43px; justify-content: flex-start; gap: 12px; padding: 0 13px; border-radius: 7px; color: var(--ink-2); background: transparent; }
-.home-shell .nav-item b { font-size: 12px; font-weight: 500; }
-.home-shell .nav-item > .ui-icon { color: var(--ink-3); }
-.home-shell .nav-item:hover { background: var(--hover-2); color: var(--ink); }
-.home-shell .nav-item.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow), 0 0 0 1px var(--line); }
-.home-shell .nav-item.active b { font-weight: 600; }
-.home-shell .nav-item.active > .ui-icon { color: var(--ink); }
-.home-shell .nav-item.active > .ui-icon:last-child { margin-left: auto; }
-.home-shell .nav-more-toggle { display: none; }
-.home-shell .nav-more-group { display: none; }
-.home-shell .secondary-nav { display: flex; flex-direction: column; gap: 3px; margin-top: auto; padding: 16px 12px 12px; border-top: 1px solid var(--line); }
-.home-shell .secondary-nav .nav-item { min-height: 36px; }
-.home-shell .secondary-nav .nav-item b { font-size: 11px; color: var(--ink-3); }
-.home-shell .sidebar-bottom { min-height: 66px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--canvas); }
-.home-shell .workspace-avatar { width: 32px; height: 32px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink-2); }
-.home-shell .sidebar-user { min-width: 0; flex: 1; }
-.home-shell .sidebar-user b { color: var(--ink); font-size: 11px; }
-.home-shell .sidebar-user small { color: var(--ink-3); font-size: 9px; }
-.home-shell .sidebar-settings { position: relative; }
+.app-shell { min-height: 100dvh; }
+.app-sidebar { width: 220px; background: var(--canvas); border-right: 1px solid var(--line); }
+.brand { min-height: 68px; padding: 0 21px; border-bottom: 1px solid var(--line); }
+.brand-mark { background: var(--ink); color: var(--surface); }
+.brand strong { font-size: 20px; color: var(--ink); letter-spacing: -.03em; }
+.brand-beta { margin-left: 4px; color: var(--ink-3); font-size: 12px; font-weight: 700; }
+.brand > div:last-child > span { color: var(--ink-2); font-size: 10px; }
+.nav-label { margin: 18px 0 8px; padding: 0 23px; color: var(--ink-3); font-size: 10px; }
+.primary-nav { flex: none; margin-top: 0; padding: 0 12px; gap: 3px; }
+.nav-item { width: 100%; min-height: 38px; justify-content: flex-start; gap: 12px; padding: 0 13px; border-radius: 7px; color: var(--ink-2); background: transparent; }
+.nav-item b { font-size: 12px; font-weight: 500; }
+.nav-item > .ui-icon { color: var(--ink-3); }
+.nav-item:hover { background: var(--hover-2); color: var(--ink); }
+.nav-item.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow), 0 0 0 1px var(--line); }
+.nav-item.active b { font-weight: 600; }
+.nav-item.active > .ui-icon { color: var(--ink); }
+.nav-item.active > .ui-icon:last-child { margin-left: auto; }
+.sidebar-section { display: flex; flex: 1; flex-direction: column; min-height: 0; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.section-label, .sidebar-search { flex: none; }
+.session-list { flex: 1; max-height: none; min-height: 0; overflow: auto; }
+.secondary-nav { display: flex; flex: none; flex-direction: column; gap: 3px; margin-top: 10px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.secondary-nav .nav-item { min-height: 32px; }
+.secondary-nav .nav-item b { font-size: 11px; color: var(--ink-3); }
+.sidebar-bottom { flex: none; min-height: 58px; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--canvas); }
+.workspace-avatar { width: 32px; height: 32px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink-2); }
+.sidebar-user { min-width: 0; flex: 1; }
+.sidebar-user b { color: var(--ink); font-size: 11px; }
+.sidebar-user small { color: var(--ink-3); font-size: 9px; }
+.sidebar-settings { position: relative; }
 .settings-menu { position: absolute; left: 0; bottom: 42px; z-index: 20; width: 168px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px rgba(26,48,40,.12); }
 .settings-menu button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); font-size: 11px; cursor: pointer; }
 .settings-menu button:hover { background: var(--hover); }
-.home-shell .topbar { height: 82px; padding: 0 32px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.topbar { height: 68px; padding: 0 32px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .topbar-location { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .product-title { color: var(--ink); font-size: 21px; font-weight: 650; letter-spacing: -.03em; white-space: nowrap; }
 .product-divider { width: 1px; height: 19px; background: var(--line); }
@@ -281,21 +273,20 @@ function homeToast(event: Event): void { showToast((event as CustomEvent).detail
 .notification-button { position: relative; color: var(--ink-2); }
 .notification-button > i { position: absolute; top: 6px; right: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 2px var(--surface); }
 .notification-panel { position: absolute; top: 42px; right: -50px; z-index: 20; width: 230px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-overlay); }
-.notification-panel b { font-size: 13px; } .notification-panel p { margin: 14px 0 2px; color: var(--ink-3); font-size: 11px; }
+.notification-panel b { font-size: 13px; }
+.notification-panel p { margin: 14px 0 2px; color: var(--ink-3); font-size: 11px; }
 .profile-block { display: flex; align-items: center; gap: 10px; padding-left: 16px; border-left: 1px solid var(--line); }
 .profile-avatar { width: 37px; height: 37px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--inset); color: var(--ink-2); }
 .profile-block > div { display: flex; flex-direction: column; gap: 3px; }
 .profile-block b { color: var(--ink); font-size: 11px; font-weight: 600; }
 .profile-block small { color: var(--ink-3); font-size: 9px; }
-.nav-more-toggle .nav-more-chevron { margin-left: auto; transition: transform .16s var(--ease); }
-.nav-more-toggle .nav-more-chevron.open { transform: rotate(90deg); }
-.nav-more-group { display: flex; flex-direction: column; gap: 5px; margin-left: 15px; padding-left: 10px; border-left: 1px solid var(--line-strong); }
-.nav-more-group .nav-item { padding-left: 8px; }
+@media (max-width: 1250px) {
+  .app-sidebar { width: 220px; }
+  .topbar { padding: 0 24px; }
+}
 @media (max-width: 760px) {
-  .nav-more-group { margin-left: 0; padding-left: 0; border-left: 0; }
-  .home-shell .topbar { padding: 0 16px; height: 68px; }
+  .topbar { height: 58px; padding: 0 16px; }
   .product-subtitle, .product-divider, .profile-block > div { display: none; }
   .profile-block { padding-left: 10px; }
-  .home-shell .brand { min-height: 68px; }
 }
 </style>
