@@ -16,6 +16,11 @@ const router = createRouter({
       component: () => import('../views/WorkspaceView.vue'),
     },
     {
+      path: '/tasks',
+      name: 'tasks',
+      component: () => import('../views/TaskCenterView.vue'),
+    },
+    {
       path: '/:pathMatch(.*)*',
       redirect: '/',
     },

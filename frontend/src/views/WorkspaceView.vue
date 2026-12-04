@@ -44,6 +44,7 @@ const gateLabel = computed(() => ({ passed: '已通过校验', refused: '证据�
 
 const navItems = [
   { id: 'chat', label: '临床问答', icon: 'chat' },
+  { id: 'tasks', label: '任务中心', icon: 'gantt', route: '/tasks' },
   { id: 'knowledge', label: '知识库', icon: 'library' },
   { id: 'analysis', label: '数据分析', icon: 'chart' },
   { id: 'archives', label: '档案分析', icon: 'archive' },
@@ -51,6 +52,11 @@ const navItems = [
   { id: 'traces', label: '轨迹可视化', icon: 'gantt' },
   { id: 'operations', label: '运行监控', icon: 'activity' }
 ]
+
+function selectNav(item) {
+  if (item.route) { router.push(item.route); return }
+  activeView.value = item.id
+}
 
 const healthLabel = computed(() => health.value === 'ok' ? '系统正常' : health.value === 'checking' ? '连接中' : '需检查')
 const visibleSessions = computed(() => {
@@ -256,7 +262,7 @@ watch(activeView, value => { window.localStorage.setItem('medix-active-view', va
       <div class="brand"><div class="brand-mark"><UiIcon name="activity" :size="21" /></div><div><strong>MediX<span class="brand-beta">WORKSPACE</span></strong><span>医学证据工作台</span></div></div>
       <button class="new-chat" :disabled="busy" @click="newSession"><UiIcon name="plus" :size="17" />新建咨询<kbd>＋</kbd></button>
       <div class="nav-label">工作空间</div>
-      <nav class="primary-nav"><button v-for="item in navItems" :key="item.id" :class="['nav-item', { active: activeView === item.id }]" :aria-current="activeView === item.id ? 'page' : undefined" @click="activeView = item.id"><UiIcon :name="item.icon" /><b>{{ item.label }}</b><UiIcon v-if="activeView === item.id" name="chevron" :size="13" /></button></nav>
+      <nav class="primary-nav"><button v-for="item in navItems" :key="item.id" :class="['nav-item', { active: activeView === item.id }]" :aria-current="activeView === item.id ? 'page' : undefined" @click="selectNav(item)"><UiIcon :name="item.icon" /><b>{{ item.label }}</b><UiIcon v-if="activeView === item.id" name="chevron" :size="13" /></button></nav>
       <div class="sidebar-section">
         <div class="section-label">最近会话<span>{{ sessions.length }}</span></div>
         <label class="sidebar-search"><UiIcon name="search" :size="15" /><input v-model="sessionSearch" class="session-search" aria-label="搜索会话" placeholder="搜索会话…"></label>
