@@ -36,11 +36,16 @@ async def clinical_guideline(query: str, max_results: int = 1) -> Dict[str, Any]
     # 使用知识库单例
     kb = get_knowledge_base()
 
+    from knowledge.milvus_kb import current_knowledge_scope
+    scope = current_knowledge_scope()
+
     # 使用 Milvus 检索临床指南
     results = kb.search(
         query=f"{query} 临床指南 诊疗规范",
         top_k=max_results,  # 使用传入的 max_results 参数
-        filter_type="clinical_guideline"
+        filter_type="clinical_guideline",
+        corpus_id=scope.get("corpus_id") or None,
+        owner_id=scope.get("owner_id") or None,
     )
 
     if results and results[0]["score"] > 0.1:

@@ -10,7 +10,7 @@ import os
 
 from core import LLMClient
 from knowledge.web_search import WebSearchTool, SearchResult
-from knowledge.milvus_kb import MedicalKnowledgeBase
+from knowledge.milvus_kb import MedicalKnowledgeBase, current_knowledge_scope
 from knowledge.evidence_synthesizer import EvidenceSynthesizer, ResearchReport
 from knowledge.medrgag import (
     EvidenceDocument,
@@ -145,7 +145,11 @@ class DeepResearchWorkflow:
             for item in agent_evidence
         )
         disable_web_search = bool((context or {}).get("disable_web_search"))
-        knowledge_corpus_id = str((context or {}).get("knowledge_corpus_id") or "").strip() or None
+        scope = current_knowledge_scope()
+        # The task-level scope wins so a caller cannot widen retrieval to
+        # another user's collection through context.
+        knowledge_corpus_id = str(scope["corpus_id"] or (context or {}).get("knowledge_corpus_id") or "").strip() or None
+        knowledge_owner_id = str(scope["owner_id"] or (context or {}).get("knowledge_owner_id") or "").strip() or None
         source_status = {
             **({"web": "disabled" if disable_web_search else "pending"} if self.use_web_search else {}),
             **({source: "pending" for source in self.kb_source_types} if self.use_knowledge_base else {}),
@@ -194,6 +198,7 @@ class DeepResearchWorkflow:
                         query,
                         top_k_per_source=min(max(1, max_kb_results), self.per_source_quota),
                         corpus_id=knowledge_corpus_id,
+                        owner_id=knowledge_owner_id,
                     )
                 )
 
@@ -343,7 +348,14 @@ class DeepResearchWorkflow:
             文档列表（字典格式）
         """
         try:
-            results = self.knowledge_base.search(query=query, top_k=top_k, filter_type=None)
+            scope = current_knowledge_scope()
+            results = self.knowledge_base.search(
+                query=query,
+                top_k=top_k,
+                filter_type=None,
+                corpus_id=scope["corpus_id"] or None,
+                owner_id=scope["owner_id"] or None,
+            )
             logger.debug(f"Milvus search returned {len(results)} results for: {query[:50]}...")
             return results
         except Exception as e:
@@ -355,6 +367,7 @@ class DeepResearchWorkflow:
         query: str,
         top_k_per_source: int,
         corpus_id: Optional[str] = None,
+        owner_id: Optional[str] = None,
     ) -> Dict[str, List[Dict[str, Any]]]:
         """Retrieve an equal quota from every configured KB corpus."""
         try:
@@ -365,6 +378,7 @@ class DeepResearchWorkflow:
                         source_types=self.kb_source_types,
                         top_k_per_source=top_k_per_source,
                         corpus_id=corpus_id,
+                        owner_id=owner_id,
                     )
                 except TypeError:
                     # Compatibility for test doubles and older adapters.
@@ -379,6 +393,8 @@ class DeepResearchWorkflow:
                     query=query,
                     top_k=top_k_per_source,
                     filter_type=source_type,
+                    corpus_id=corpus_id,
+                    owner_id=owner_id,
                 )
                 if results:
                     output[source_type] = results

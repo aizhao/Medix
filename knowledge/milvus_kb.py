@@ -13,6 +13,8 @@ import math
 import os
 import re
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from loguru import logger
@@ -22,6 +24,34 @@ from sentence_transformers import SentenceTransformer
 from dataclasses import replace
 
 from knowledge.chunking import DEFAULT_POLICY, split_text
+
+
+# Retrieval scope travels with the coroutine that runs one task step, so the
+# skill functions (search_knowledge / clinical_guideline) can enforce owner and
+# collection isolation without changing the LLM-facing tool schema.
+_KNOWLEDGE_SCOPE: ContextVar[Dict[str, str]] = ContextVar("medix_knowledge_scope", default={})
+
+
+def current_knowledge_scope() -> Dict[str, str]:
+    scope = _KNOWLEDGE_SCOPE.get()
+    return {"owner_id": scope.get("owner_id", ""), "corpus_id": scope.get("corpus_id", "")}
+
+
+def set_knowledge_scope(*, owner_id: str = "", corpus_id: str = ""):
+    return _KNOWLEDGE_SCOPE.set({"owner_id": str(owner_id or ""), "corpus_id": str(corpus_id or "")})
+
+
+def reset_knowledge_scope(token) -> None:
+    _KNOWLEDGE_SCOPE.reset(token)
+
+
+@contextmanager
+def knowledge_scope(*, owner_id: str = "", corpus_id: str = ""):
+    token = _KNOWLEDGE_SCOPE.set({"owner_id": str(owner_id or ""), "corpus_id": str(corpus_id or "")})
+    try:
+        yield
+    finally:
+        _KNOWLEDGE_SCOPE.reset(token)
 
 
 # Common Chinese names need an English bridge because most FDA/WHO documents
@@ -466,7 +496,9 @@ class MedicalKnowledgeBase:
         self,
         query: str,
         top_k: int = 5,
-        filter_type: Optional[str] = None
+        filter_type: Optional[str] = None,
+        corpus_id: Optional[str] = None,
+        owner_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         检索相关文档
@@ -475,6 +507,8 @@ class MedicalKnowledgeBase:
             query: 查询文本
             top_k: 返回top K个结果
             filter_type: 可选的类型过滤（如 "lifestyle", "disease_classification"）
+            corpus_id: 可选的知识库集合过滤
+            owner_id: 可选的用户隔离过滤（含共享/历史文档）
 
         Returns:
             文档列表，每个文档包含 id, content, metadata, score
@@ -485,7 +519,7 @@ class MedicalKnowledgeBase:
         expanded_query = expand_medical_query(query)
         query_vector = self.embedding_model.encode([expanded_query])[0]
 
-        filter_expr = self._type_filter(filter_type) if filter_type else None
+        filter_expr = self._type_filter(filter_type, corpus_id=corpus_id, owner_id=owner_id)
         candidate_limit = max(top_k, top_k * 8)
         candidates = self._search_encoded(query_vector.tolist(), candidate_limit, filter_expr)
         return rerank_hybrid_results(query, candidates, top_k)
@@ -496,6 +530,7 @@ class MedicalKnowledgeBase:
         source_types: List[str],
         top_k_per_source: int = 5,
         corpus_id: Optional[str] = None,
+        owner_id: Optional[str] = None,
     ) -> Dict[str, List[Dict[str, Any]]]:
         """Search each knowledge corpus independently with one query embedding.
 
@@ -512,7 +547,7 @@ class MedicalKnowledgeBase:
             candidates = self._search_encoded(
                 query_vector,
                 candidate_limit,
-                self._type_filter(source_type, corpus_id=corpus_id),
+                self._type_filter(source_type, corpus_id=corpus_id, owner_id=owner_id),
             )
             metadata_candidate_limit = max(
                 candidate_limit,
@@ -523,7 +558,7 @@ class MedicalKnowledgeBase:
                 self._search_alias_metadata(
                     query,
                     query_vector,
-                    self._type_filter(source_type, corpus_id=corpus_id),
+                    self._type_filter(source_type, corpus_id=corpus_id, owner_id=owner_id),
                     metadata_candidate_limit,
                 ),
             )
@@ -533,18 +568,38 @@ class MedicalKnowledgeBase:
         return output
 
     @staticmethod
-    def _type_filter(filter_type: str, corpus_id: Optional[str] = None) -> str:
+    def _type_filter(
+        filter_type: Optional[str] = None,
+        corpus_id: Optional[str] = None,
+        owner_id: Optional[str] = None,
+    ) -> Optional[str]:
         """Build a safe JSON-string filter for the stored metadata field."""
-        normalized = str(filter_type).strip()
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", normalized):
-            raise ValueError(f"Invalid knowledge source type: {filter_type}")
-        expression = f'metadata like "%\\"type\\": \\"{normalized}\\"%"'
+        clauses: List[str] = []
+        if filter_type:
+            normalized = str(filter_type).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", normalized):
+                raise ValueError(f"Invalid knowledge source type: {filter_type}")
+            clauses.append(f'metadata like "%\\"type\\": \\"{normalized}\\"%"')
         if corpus_id:
             corpus = str(corpus_id).strip()
             if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", corpus):
                 raise ValueError(f"Invalid corpus ID: {corpus_id}")
-            expression += f' and metadata like "%\\"corpus_id\\": \\"{corpus}\\"%"'
-        return expression
+            clauses.append(f'metadata like "%\\"corpus_id\\": \\"{corpus}\\"%"')
+        if owner_id:
+            owner = str(owner_id).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", owner):
+                raise ValueError(f"Invalid owner ID: {owner_id}")
+            # Legacy vectors predate owner metadata and stay readable as shared.
+            clauses.append(
+                '('
+                f'metadata like "%\\"owner_id\\": \\"{owner}\\"%"'
+                ' or metadata like "%\\"owner_id\\": \\"\\"%"'
+                ' or not (metadata like "%\\"owner_id\\"%")'
+                ')'
+            )
+        if not clauses:
+            return None
+        return " and ".join(clauses)
 
     @staticmethod
     def _merge_candidates(*groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

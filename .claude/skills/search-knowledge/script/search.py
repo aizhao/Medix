@@ -38,11 +38,15 @@ async def search_knowledge(query: str, max_results: int = 5) -> Dict[str, Any]:
     # 获取知识库单例（避免重复加载模型）
     kb = get_knowledge_base()
 
-    # 使用 Milvus 进行语义检索
+    # 任务执行上下文限定了用户与私有集合，未设置时保持全局检索。
+    from knowledge.milvus_kb import current_knowledge_scope
+    scope = current_knowledge_scope()
     results = kb.search(
         query=query,
         top_k=max_results,
-        filter_type=None
+        filter_type=None,
+        corpus_id=scope.get("corpus_id") or None,
+        owner_id=scope.get("owner_id") or None,
     )
 
     # 格式化结果

@@ -43,6 +43,7 @@ class CreateTaskRequest(BaseModel):
     title: Optional[str] = None
     upload_id: Optional[str] = None
     document_id: Optional[int] = None
+    collection_id: Optional[str] = None
 
 
 class TaskNoteRequest(BaseModel):
@@ -158,6 +159,9 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Dict[str,
         raise HTTPException(status_code=422, detail="文档/数据任务需要先上传文件")
     if mode not in FILE_MODES and (payload.upload_id or payload.document_id is not None):
         raise HTTPException(status_code=422, detail="仅文档/数据任务支持附件")
+    collection_id = (payload.collection_id or "").strip()
+    if collection_id and not store.collection_belongs_to(collection_id, owner_id):
+        raise HTTPException(status_code=404, detail="知识库集合不存在")
     source = _source_for_task(payload, store, owner_id)
     session_id = payload.session_id or ""
     title = (payload.title or "").strip()
@@ -182,8 +186,9 @@ async def create_task(payload: CreateTaskRequest, request: Request) -> Dict[str,
         input_text=payload.message,
         budget_tools=budget_tools,
         budget_ms=budget_ms,
+        collection_id=collection_id,
     )
-    store.append_task_event(task["id"], "task_created", {"mode": mode, "title": title})
+    store.append_task_event(task["id"], "task_created", {"mode": mode, "title": title, "collection_id": collection_id})
     if source is not None:
         store.add_task_artifact(task["id"], **source)
         store.append_task_event(task["id"], "input_attached", {

@@ -5,16 +5,24 @@ import UiIcon from '../components/ui/UiIcon.vue'
 import { api } from '../api/client'
 
 interface Task { id: string; title: string; status: string }
+interface Collection { id: string; name: string; document_count: number }
 
 const route = useRoute()
 const router = useRouter()
 
 const question = ref('')
 const title = ref('')
+const collectionId = ref('')
+const collections = ref<Collection[]>([])
 const submitting = ref(false)
 const error = ref('')
 
 const canSubmit = computed(() => Boolean(question.value.trim()) && !submitting.value)
+
+async function loadCollections(): Promise<void> {
+  try { collections.value = await api<Collection[]>('/api/v1/knowledge/collections') }
+  catch { collections.value = [] }
+}
 
 async function submit(): Promise<void> {
   const text = question.value.trim()
@@ -25,7 +33,12 @@ async function submit(): Promise<void> {
     const task = await api<Task>('/api/v1/tasks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: text, mode: 'research', title: title.value.trim() || undefined }),
+      body: JSON.stringify({
+        message: text,
+        mode: 'research',
+        title: title.value.trim() || undefined,
+        collection_id: collectionId.value || undefined,
+      }),
     })
     router.push(`/tasks/${task.id}`)
   } catch (cause) {
@@ -38,6 +51,7 @@ async function submit(): Promise<void> {
 onMounted(() => {
   const preset = String(route.query.q || '').trim()
   if (preset) question.value = preset
+  loadCollections()
 })
 </script>
 
@@ -61,6 +75,15 @@ onMounted(() => {
         <label class="field">
           <span>任务标题 <small>可选，默认取问题前 60 字</small></span>
           <input v-model="title" maxlength="60" placeholder="给这次研究起一个简短标题">
+        </label>
+        <label class="field">
+          <span>检索集合 <small>可选，仅检索该集合内的私有资料</small></span>
+          <select v-model="collectionId">
+            <option value="">全部可用资料（本人 + 共享）</option>
+            <option v-for="collection in collections" :key="collection.id" :value="collection.id">
+              {{ collection.name }}（{{ collection.document_count }} 份）
+            </option>
+          </select>
         </label>
         <p v-if="error" class="research-error" role="alert">{{ error }}</p>
         <div class="research-actions">
@@ -92,8 +115,8 @@ onMounted(() => {
 .field > span { font-size: 12px; font-weight: 600; color: var(--ink); }
 .field > span b { color: var(--red); font-size: 10px; margin-left: 6px; }
 .field > span small { color: var(--ink-3); font-weight: 400; margin-left: 8px; font-size: 11px; }
-.field textarea, .field input { border: 1px solid var(--line-strong); border-radius: 10px; padding: 12px 14px; background: var(--inset); color: var(--ink); font-size: 13px; line-height: 1.7; outline: none; }
-.field textarea:focus, .field input:focus { border-color: var(--accent); background: var(--surface); }
+.field textarea, .field input, .field select { border: 1px solid var(--line-strong); border-radius: 10px; padding: 12px 14px; background: var(--inset); color: var(--ink); font-size: 13px; line-height: 1.7; outline: none; }
+.field textarea:focus, .field input:focus, .field select:focus { border-color: var(--accent); background: var(--surface); }
 .research-error { background: var(--red); color: #fff; border-radius: 9px; padding: 10px 13px; font-size: 12px; margin: 0 0 14px; }
 .research-actions { display: flex; align-items: center; gap: 14px; }
 .research-actions .hint { flex: 1; color: var(--ink-3); font-size: 11px; line-height: 1.7; }

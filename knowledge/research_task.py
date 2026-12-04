@@ -117,20 +117,27 @@ class ResearchTemplate:
         notes: Optional[List[str]] = None,
         token_sink=None,
         event_sink=None,
+        owner_id: str = "",
+        collection_id: str = "",
     ) -> Dict[str, Any]:
         notes = [str(note).strip() for note in (notes or []) if str(note).strip()]
         if notes:
             question = question + "\n\n用户补充说明：\n" + "\n".join(f"- {note}" for note in notes)
-        if step.id == "pico":
-            return await self._pico(question, event_sink)
-        if step.id == "pubmed":
-            return await self._pubmed_step(inputs.get("pico") or {}, budget_remaining, event_sink)
-        if step.id == "kb":
-            return await self._kb_search(inputs.get("pico") or {}, event_sink)
-        if step.id == "retrieval":
-            return await self._retrieval(question, inputs, budget_remaining, event_sink)
-        if step.id == "synthesis":
-            return await self._synthesis(question, inputs, token_sink, event_sink)
+        from knowledge.milvus_kb import knowledge_scope
+
+        with knowledge_scope(owner_id=owner_id, corpus_id=collection_id):
+            if step.id == "pico":
+                return await self._pico(question, event_sink)
+            if step.id == "pubmed":
+                return await self._pubmed_step(inputs.get("pico") or {}, budget_remaining, event_sink)
+            if step.id == "kb":
+                return await self._kb_search(
+                    inputs.get("pico") or {}, event_sink, owner_id=owner_id, collection_id=collection_id
+                )
+            if step.id == "retrieval":
+                return await self._retrieval(question, inputs, budget_remaining, event_sink)
+            if step.id == "synthesis":
+                return await self._synthesis(question, inputs, token_sink, event_sink)
         raise ValueError(f"未知研究步骤: {step.id}")
 
     # ---- pico -----------------------------------------------------------
@@ -208,7 +215,13 @@ class ResearchTemplate:
             self._kb = get_knowledge_base()
         return self._kb
 
-    async def _kb_search(self, pico_step: Dict[str, Any], event_sink) -> Dict[str, Any]:
+    async def _kb_search(
+        self,
+        pico_step: Dict[str, Any],
+        event_sink,
+        owner_id: str = "",
+        collection_id: str = "",
+    ) -> Dict[str, Any]:
         pico = pico_step.get("pico") or {}
         queries = list(pico.get("kb_queries") or [])[:2]
         docs: List[Dict[str, Any]] = []
@@ -219,7 +232,13 @@ class ResearchTemplate:
         try:
             kb = self._knowledge_base()
             for query in queries:
-                grouped = kb.search_by_sources(query, DEFAULT_KB_TYPES, top_k_per_source=2)
+                grouped = kb.search_by_sources(
+                    query,
+                    DEFAULT_KB_TYPES,
+                    top_k_per_source=2,
+                    corpus_id=collection_id or None,
+                    owner_id=owner_id or None,
+                )
                 rows = [doc for group in grouped.values() for doc in group]
                 tool_results.append({
                     "tool": "search_knowledge",

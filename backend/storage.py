@@ -69,6 +69,16 @@ class SQLiteStore:
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT, finished_at TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status);
+            CREATE TABLE IF NOT EXISTS kb_collections (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(owner_id, name)
+            );
+            CREATE INDEX IF NOT EXISTS idx_kb_collections_owner ON kb_collections(owner_id, updated_at DESC);
             CREATE TABLE IF NOT EXISTS ingest_jobs (
                 id TEXT PRIMARY KEY, document_id INTEGER NOT NULL, operation TEXT NOT NULL,
                 status TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0,
@@ -110,6 +120,7 @@ class SQLiteStore:
                 owner_id TEXT NOT NULL DEFAULT 'anonymous',
                 title TEXT NOT NULL DEFAULT '',
                 mode TEXT NOT NULL DEFAULT 'quick',
+                collection_id TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'queued',
                 input TEXT NOT NULL DEFAULT '',
                 result_json TEXT NOT NULL DEFAULT '{}',
@@ -193,6 +204,9 @@ class SQLiteStore:
                 if name not in columns:
                     db.execute(f"ALTER TABLE documents ADD COLUMN {name} {definition}")
             db.execute("UPDATE documents SET updated_at=created_at WHERE updated_at='' OR updated_at IS NULL")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
+            if "collection_id" not in columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN collection_id TEXT NOT NULL DEFAULT ''")
 
     def ensure_session(self, session_id: str, title: str = "新会话", owner_id: str = "anonymous") -> None:
         now = self._now()
@@ -349,7 +363,7 @@ class SQLiteStore:
             return self._user_dict(row)
 
     def claim_anonymous_data(self, owner_id: str) -> Dict[str, int]:
-        """Move pre-auth sessions and memories to the bootstrap administrator."""
+        """Move pre-auth data to the bootstrap administrator."""
         with self._lock, self._connect() as db:
             sessions = db.execute(
                 "UPDATE sessions SET owner_id=? WHERE owner_id='anonymous'", (str(owner_id),)
@@ -357,7 +371,13 @@ class SQLiteStore:
             memories = db.execute(
                 "UPDATE memories SET user_id=? WHERE user_id='anonymous'", (str(owner_id),)
             ).rowcount
-            return {"sessions": sessions, "memories": memories}
+            documents = db.execute(
+                "UPDATE documents SET owner_id=? WHERE owner_id='anonymous'", (str(owner_id),)
+            ).rowcount
+            collections = db.execute(
+                "UPDATE OR IGNORE kb_collections SET owner_id=? WHERE owner_id='anonymous'", (str(owner_id),)
+            ).rowcount
+            return {"sessions": sessions, "memories": memories, "documents": documents, "collections": collections}
 
     def get_messages(self, session_id: str, owner_id: Optional[str] = None) -> Optional[List[Dict[str, Any]]]:
         session_filter, params = "SELECT owner_id FROM sessions WHERE id=?", [session_id]
@@ -479,6 +499,88 @@ class SQLiteStore:
         changes["status"] = status
         changes.setdefault("current_stage", status)
         return self.update_document(document_id, **changes)
+
+    # ------------------------------------------------------------------
+    # Knowledge collections: owner-scoped groupings used by retrieval
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _collection_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        return dict(row)
+
+    def create_collection(self, owner_id: str, name: str, description: str = "") -> Dict[str, Any]:
+        collection_id, now = uuid.uuid4().hex, self._now()
+        with self._lock, self._connect() as db:
+            try:
+                db.execute(
+                    "INSERT INTO kb_collections(id,owner_id,name,description,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (collection_id, str(owner_id), str(name)[:80], str(description)[:500], now, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("集合名称已存在") from exc
+            row = db.execute("SELECT * FROM kb_collections WHERE id=?", (collection_id,)).fetchone()
+            return self._collection_dict(row)
+
+    def get_collection(self, collection_id: str, owner_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        query, params = "SELECT * FROM kb_collections WHERE id=?", [collection_id]
+        if owner_id is not None:
+            query += " AND owner_id=?"
+            params.append(str(owner_id))
+        with self._connect() as db:
+            row = db.execute(query, params).fetchone()
+            return self._collection_dict(row) if row else None
+
+    def list_collections(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        query = """
+            SELECT c.*, (
+                SELECT COUNT(*) FROM documents d
+                WHERE d.corpus_id=c.id AND (d.owner_id='' OR d.owner_id=c.owner_id)
+            ) AS document_count
+            FROM kb_collections c
+        """
+        params: List[Any] = []
+        if owner_id is not None:
+            query += " WHERE c.owner_id=?"
+            params.append(str(owner_id))
+        query += " ORDER BY c.updated_at DESC"
+        with self._connect() as db:
+            return [self._collection_dict(row) for row in db.execute(query, params)]
+
+    def update_collection(self, collection_id: str, owner_id: str, **changes: Any) -> Optional[Dict[str, Any]]:
+        allowed = {"name", "description"}
+        values = {key: value for key, value in changes.items() if key in allowed}
+        if not values:
+            return self.get_collection(collection_id, owner_id=owner_id)
+        values["updated_at"] = self._now()
+        assignments = ", ".join(f"{key}=?" for key in values)
+        with self._lock, self._connect() as db:
+            try:
+                cursor = db.execute(
+                    f"UPDATE kb_collections SET {assignments} WHERE id=? AND owner_id=?",
+                    (*values.values(), collection_id, str(owner_id)),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("集合名称已存在") from exc
+            if cursor.rowcount == 0:
+                return None
+            row = db.execute("SELECT * FROM kb_collections WHERE id=?", (collection_id,)).fetchone()
+            return self._collection_dict(row) if row else None
+
+    def delete_collection(self, collection_id: str, owner_id: str) -> bool:
+        with self._lock, self._connect() as db:
+            row = db.execute(
+                "SELECT 1 FROM kb_collections WHERE id=? AND owner_id=?", (collection_id, str(owner_id))
+            ).fetchone()
+            if row is None:
+                return False
+            db.execute(
+                "UPDATE documents SET corpus_id='', updated_at=? WHERE corpus_id=? AND (owner_id=? OR owner_id='')",
+                (self._now(), collection_id, str(owner_id)),
+            )
+            db.execute("DELETE FROM kb_collections WHERE id=?", (collection_id,))
+            return True
+
+    def collection_belongs_to(self, collection_id: str, owner_id: str) -> bool:
+        return self.get_collection(collection_id, owner_id=owner_id) is not None
 
     def create_job(self, document_id: int, operation: str) -> str:
         import uuid
@@ -622,14 +724,15 @@ class SQLiteStore:
         input_text: str = "",
         budget_tools: int = 40,
         budget_ms: int = 1_200_000,
+        collection_id: str = "",
         task_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         task_id = task_id or uuid.uuid4().hex
         now = self._now()
         with self._lock, self._connect() as db:
             db.execute(
-                "INSERT INTO tasks(id,session_id,owner_id,title,mode,status,input,budget_tools,budget_ms,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (task_id, str(session_id), str(owner_id), str(title)[:200], str(mode), "queued", str(input_text), int(budget_tools), int(budget_ms), now, now),
+                "INSERT INTO tasks(id,session_id,owner_id,title,mode,collection_id,status,input,budget_tools,budget_ms,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (task_id, str(session_id), str(owner_id), str(title)[:200], str(mode), str(collection_id or ""), "queued", str(input_text), int(budget_tools), int(budget_ms), now, now),
             )
             row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             return self._task_dict(row)

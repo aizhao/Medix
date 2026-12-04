@@ -216,6 +216,12 @@ class TaskRunner:
             )
             self._emit(task_id, "step_started", {"step_id": row["id"], "plan_step": step.id, "name": row["name"]})
             started = time.perf_counter()
+            from knowledge.milvus_kb import reset_knowledge_scope, set_knowledge_scope
+
+            scope_token = set_knowledge_scope(
+                owner_id=str(task.get("owner_id") or ""),
+                corpus_id=str(task.get("collection_id") or ""),
+            )
             try:
                 if self.cassette.mode == "replay":
                     cached = self.cassette.load_step(task_id, step.id)
@@ -234,6 +240,8 @@ class TaskRunner:
                         notes=notes,
                         token_sink=token_sink,
                         event_sink=event_sink,
+                        owner_id=str(task.get("owner_id") or ""),
+                        collection_id=str(task.get("collection_id") or ""),
                     )
                     if self.cassette.mode == "record" and isinstance(result, dict):
                         self.cassette.save_step(task_id, step.id, result)
@@ -255,7 +263,7 @@ class TaskRunner:
                 else:
                     result = await self.coordinator_provider().process(
                         question=step.task,
-                        context={"task_id": task_id, "mode": task["mode"], "plan_step": step.id, "upstream": inputs, "user_notes": notes},
+                        context={"task_id": task_id, "mode": task["mode"], "plan_step": step.id, "upstream": inputs, "user_notes": notes, "collection_id": str(task.get("collection_id") or "")},
                         session_id=task.get("session_id") or None,
                         enable_swarm=str(task["mode"]) != "quick",
                         user_id=str(task["owner_id"]),
@@ -272,6 +280,7 @@ class TaskRunner:
                 self._emit(task_id, "step_failed", {"step_id": row["id"], "plan_step": step.id, "error": str(exc)[:500]})
                 raise
             finally:
+                reset_knowledge_scope(scope_token)
                 flush_answers()
             tools = len(result.get("tool_results") or [])
             if tools:

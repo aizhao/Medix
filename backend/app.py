@@ -207,13 +207,16 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
         store.append_message(session_id, "user", payload.message, metadata={"source": "user_input", "user_id": owner_id, "request_id": request_id}, owner_id=owner_id)
 
     try:
-        result = await state["coordinator"].process(
-            question=payload.message,
-            context=payload.context,
-            session_id=session_id,
-            enable_swarm=payload.enable_swarm,
-            user_id=owner_id,
-        )
+        from knowledge.milvus_kb import knowledge_scope
+
+        with knowledge_scope(owner_id=owner_id):
+            result = await state["coordinator"].process(
+                question=payload.message,
+                context=payload.context,
+                session_id=session_id,
+                enable_swarm=payload.enable_swarm,
+                user_id=owner_id,
+            )
     except Exception as exc:
         if persist_conversation:
             store.append_message(session_id, "assistant", "医学问答服务暂时不可用。", metadata={"status": "failed", "error": str(exc)[:1000], "request_id": request_id, "source": "api_error"}, owner_id=owner_id)
@@ -295,15 +298,18 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
 
         async def runner() -> None:
             try:
-                result = await state["coordinator"].process(
-                    question=payload.message,
-                    context=payload.context,
-                    session_id=session_id,
-                    enable_swarm=payload.enable_swarm,
-                    user_id=owner_id,
-                    token_sink=token_sink,
-                    event_sink=event_sink,
-                )
+                from knowledge.milvus_kb import knowledge_scope
+
+                with knowledge_scope(owner_id=owner_id):
+                    result = await state["coordinator"].process(
+                        question=payload.message,
+                        context=payload.context,
+                        session_id=session_id,
+                        enable_swarm=payload.enable_swarm,
+                        user_id=owner_id,
+                        token_sink=token_sink,
+                        event_sink=event_sink,
+                    )
                 await queue.put(("__result__", result))
             except Exception as exc:  # surfaced to the SSE consumer below
                 await queue.put(("__error__", exc))
@@ -474,6 +480,51 @@ async def delete_session(session_id: str, request: Request) -> dict[str, Any]:
     return {"status": "deleted", "session_id": session_id}
 
 
+@app.get("/api/v1/knowledge/collections")
+async def list_collections(request: Request) -> list[dict[str, Any]]:
+    return _state(request)["store"].list_collections(owner_id=resolve_owner(request))
+
+
+@app.post("/api/v1/knowledge/collections")
+async def create_collection(request: Request) -> dict[str, Any]:
+    payload = await request.json()
+    name = str(payload.get("name") or "").strip()
+    if not name or len(name) > 80:
+        raise HTTPException(status_code=422, detail="集合名称需为 1-80 个字符")
+    description = str(payload.get("description") or "").strip()[:500]
+    try:
+        return _state(request)["store"].create_collection(resolve_owner(request), name, description)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.patch("/api/v1/knowledge/collections/{collection_id}")
+async def update_collection(collection_id: str, request: Request) -> dict[str, Any]:
+    payload = await request.json()
+    changes: Dict[str, Any] = {}
+    if "name" in payload:
+        name = str(payload.get("name") or "").strip()
+        if not name or len(name) > 80:
+            raise HTTPException(status_code=422, detail="集合名称需为 1-80 个字符")
+        changes["name"] = name
+    if "description" in payload:
+        changes["description"] = str(payload.get("description") or "").strip()[:500]
+    try:
+        collection = _state(request)["store"].update_collection(collection_id, resolve_owner(request), **changes)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if collection is None:
+        raise HTTPException(status_code=404, detail="知识库集合不存在")
+    return collection
+
+
+@app.delete("/api/v1/knowledge/collections/{collection_id}")
+async def delete_collection(collection_id: str, request: Request) -> dict[str, Any]:
+    if not _state(request)["store"].delete_collection(collection_id, resolve_owner(request)):
+        raise HTTPException(status_code=404, detail="知识库集合不存在")
+    return {"status": "deleted", "collection_id": collection_id}
+
+
 @app.get("/api/v1/knowledge/documents")
 async def list_documents(request: Request, category: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
     documents = _state(request)["store"].list_documents(owner_id=resolve_owner(request))
@@ -501,6 +552,10 @@ async def update_document_metadata(document_id: int, request: Request) -> dict[s
         raise HTTPException(status_code=404, detail="document not found")
     payload = await request.json()
     changes = {}
+    if payload.get("corpus_id"):
+        corpus_id = str(payload["corpus_id"])[:100]
+        if not store.collection_belongs_to(corpus_id, owner_id):
+            raise HTTPException(status_code=422, detail="知识库集合不存在或无权使用")
     for key in ("category", "source_type", "authority_level", "source_url", "publisher", "license", "external_id", "corpus_id", "language", "published_at"):
         if key in payload and payload[key] is not None:
             changes[key] = str(payload[key])[:100]
@@ -706,6 +761,7 @@ def _run_parse_document_job(store: SQLiteStore, document_id: int, job_id: str, p
         category = str(document.get("category") or "unclassified")
         for chunk in chunks:
             chunk.setdefault("metadata", {})["category"] = category
+            chunk["metadata"]["owner_id"] = str(document.get("owner_id") or "")
             chunk["metadata"]["source_type"] = document.get("source_type", "internal")
             chunk["metadata"]["authority_level"] = document.get("authority_level", "unknown")
             for key in ("source_url", "publisher", "license", "external_id", "corpus_id", "language", "published_at"):
@@ -833,11 +889,15 @@ async def delete_document_endpoint(document_id: int, request: Request) -> dict[s
 
 
 @app.post("/api/v1/knowledge/upload")
-async def upload_document(request: Request, file: UploadFile = File(...), category: str = Form("unclassified"), source_type: str = Form("internal"), authority_level: str = Form("unknown")) -> dict[str, Any]:
+async def upload_document(request: Request, file: UploadFile = File(...), category: str = Form("unclassified"), source_type: str = Form("internal"), authority_level: str = Form("unknown"), collection_id: str = Form("")) -> dict[str, Any]:
     allowed = {".pdf", ".docx", ".xlsx", ".xlsm", ".txt", ".md"}
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in allowed:
         raise HTTPException(status_code=415, detail=f"不支持的文件类型: {suffix or 'unknown'}")
+    owner_id = resolve_owner(request)
+    corpus_id = collection_id.strip()
+    if corpus_id and not _state(request)["store"].collection_belongs_to(corpus_id, owner_id):
+        raise HTTPException(status_code=422, detail="知识库集合不存在或无权使用")
     upload_dir = PROJECT_ROOT / "data" / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     safe_name = f"{uuid.uuid4().hex}{suffix}"
@@ -864,12 +924,11 @@ async def upload_document(request: Request, file: UploadFile = File(...), catego
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="上传文件为空")
     store = _state(request)["store"]
-    owner_id = resolve_owner(request)
     existing = store.find_document_by_sha256(digest.hexdigest())
     if existing and str(existing.get("owner_id") or "") in {"", owner_id}:
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=409, detail={"message": "相同文件已经存在", "document": existing})
-    document = store.add_document(file.filename or safe_name, str(target), "uploaded", owner_id=owner_id, category=category, source_type=source_type, authority_level=authority_level, mime_type=file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream", size_bytes=size, sha256=digest.hexdigest())
+    document = store.add_document(file.filename or safe_name, str(target), "uploaded", owner_id=owner_id, category=category, source_type=source_type, authority_level=authority_level, corpus_id=corpus_id, mime_type=file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream", size_bytes=size, sha256=digest.hexdigest())
     return {"status": "uploaded", "document": document, "message": "文件已进入待整理队列"}
 
 
