@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api, apiFetch } from '../api/client'
 
 interface TaskStep {
@@ -50,6 +51,8 @@ interface Task {
   artifacts?: Artifact[]
 }
 
+const route = useRoute()
+const router = useRouter()
 const tasks = ref<Task[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -102,12 +105,17 @@ async function loadTasks(): Promise<void> {
 }
 
 async function openTask(task: Task): Promise<void> {
-  detailLoading.value = true
   selected.value = task
   events.value = []
+  if (String(route.params.taskId || '') !== String(task.id)) router.replace(`/tasks/${task.id}`)
+  await loadTaskDetail(task.id)
+}
+
+async function loadTaskDetail(taskId: string): Promise<void> {
+  detailLoading.value = true
   try {
-    selected.value = await api<Task>(`/api/v1/tasks/${task.id}`)
-    events.value = await api<TaskEvent[]>(`/api/v1/tasks/${task.id}/events?after_seq=0`)
+    selected.value = await api<Task>(`/api/v1/tasks/${taskId}`)
+    events.value = await api<TaskEvent[]>(`/api/v1/tasks/${taskId}/events?after_seq=0`)
   } catch (cause) {
     error.value = (cause as Error).message
   } finally {
@@ -115,8 +123,25 @@ async function openTask(task: Task): Promise<void> {
   }
 }
 
+async function loadFromRoute(): Promise<void> {
+  const taskId = String(route.params.taskId || '')
+  if (!taskId) {
+    selected.value = null
+    events.value = []
+    return
+  }
+  if (selected.value?.id === taskId && !detailLoading.value) return
+  await loadTaskDetail(taskId)
+}
+
+function closeDetail(): void {
+  selected.value = null
+  events.value = []
+  if (route.params.taskId) router.replace('/tasks')
+}
+
 async function refreshSelected(): Promise<void> {
-  if (selected.value) await openTask(selected.value)
+  if (selected.value) await loadTaskDetail(selected.value.id)
 }
 
 async function act(action: 'cancel' | 'rerun' | 'delete'): Promise<void> {
@@ -128,7 +153,7 @@ async function act(action: 'cancel' | 'rerun' | 'delete'): Promise<void> {
     if (action === 'rerun') await api(`/api/v1/tasks/${task.id}/rerun`, { method: 'POST' })
     else if (action === 'cancel') await api(`/api/v1/tasks/${task.id}/cancel`, { method: 'POST' })
     else await api(`/api/v1/tasks/${task.id}`, { method: 'DELETE' })
-    if (action === 'delete') selected.value = null
+    if (action === 'delete') closeDetail()
     await loadTasks()
     if (action !== 'delete') await refreshSelected()
   } catch (cause) {
@@ -163,12 +188,14 @@ async function downloadArtifact(artifact: Artifact): Promise<void> {
 let timer: number | undefined
 onMounted(async () => {
   await loadTasks()
+  await loadFromRoute()
   timer = window.setInterval(() => {
     if (tasks.value.some(task => !terminal.has(task.status))) loadTasks()
     if (selected.value && !terminal.has(selected.value.status)) refreshSelected()
   }, 4000)
 })
 onUnmounted(() => { if (timer) window.clearInterval(timer) })
+watch(() => route.params.taskId, loadFromRoute)
 </script>
 
 <template>
@@ -222,7 +249,7 @@ onUnmounted(() => { if (timer) window.clearInterval(timer) })
             <h2>{{ selected.title }}</h2>
             <p class="detail-meta">{{ modeLabel(selected.mode) }} · {{ formatTime(selected.created_at) }}</p>
           </div>
-          <button class="close-detail" aria-label="关闭详情" @click="selected = null">×</button>
+          <button class="close-detail" aria-label="关闭详情" @click="closeDetail">×</button>
         </div>
 
         <div class="detail-actions">

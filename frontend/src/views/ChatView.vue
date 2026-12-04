@@ -1,6 +1,6 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import UiIcon from '../components/ui/UiIcon.vue'
 import PromptBar from '../components/ui/PromptBar.vue'
 import ThinkingState from '../components/ui/ThinkingState.vue'
@@ -8,6 +8,7 @@ import { useSessionStore } from '../stores/sessions'
 import { api, apiFetch } from '../api/client'
 
 const emit = defineEmits(['notify'])
+const route = useRoute()
 const router = useRouter()
 const sessions = useSessionStore()
 
@@ -166,6 +167,14 @@ function showAnswerEvidence(message) {
 }
 function trackScroll() { const el = messageList.value; if (el) followStream.value = el.scrollHeight - el.scrollTop - el.clientHeight < 100 }
 watch(() => messages.value.at(-1)?.content, async () => { await nextTick(); if (followStream.value && messageList.value) messageList.value.scrollTop = messageList.value.scrollHeight })
+
+onMounted(() => {
+  const preset = String(route.query.q || '').trim()
+  if (!preset) return
+  router.replace({ path: '/chat' })
+  input.value = preset
+  sendMessage()
+})
 </script>
 
 <template>

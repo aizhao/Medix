@@ -28,6 +28,7 @@ const paths = {
   chart: 'M4 20V10 M10 20V4 M16 20v-7 M22 20H2',
   archive: 'M3 4h18v4H3z M5 8v12h14V8 M9 12h6',
   gantt: 'M2 4v16 M5 7h9 M5 12h15 M5 17h6',
+  home: 'M3 10.5 12 3l9 7.5 M5 9v12h14V9 M10 21v-6h4v6',
 }
 </script>
 <template><svg :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon"><path :d="paths[name] || paths.file" /></svg></template>

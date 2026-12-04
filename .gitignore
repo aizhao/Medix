@@ -27,6 +27,7 @@ knowledge/data/milvus_lite.db/
 eggs/
 .eggs/
 lib/
+!frontend/src/lib/
 lib64/
 parts/
 sdist/

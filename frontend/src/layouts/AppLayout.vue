@@ -16,7 +16,9 @@ const route = useRoute()
 const router = useRouter()
 
 const navItems: NavItem[] = [
+  { id: 'home', label: '首页', icon: 'home', to: '/' },
   { id: 'chat', label: '临床问答', icon: 'chat', to: '/chat' },
+  { id: 'research', label: '深度研究', icon: 'layers', to: '/research/new' },
   { id: 'tasks', label: '任务中心', icon: 'gantt', to: '/tasks' },
   { id: 'knowledge', label: '知识库', icon: 'library', to: '/knowledge' },
   { id: 'analysis', label: '数据分析', icon: 'chart', to: '/analysis' },
@@ -35,7 +37,12 @@ const editingSession = ref<string | number | null>(null)
 const editingSessionTitle = ref('')
 
 const healthLabel = computed(() => (health.value === 'ok' ? '系统正常' : health.value === 'checking' ? '连接中' : '需检查'))
-const pageLabel = computed(() => String(route.meta.label || navItems.find(item => item.to === route.path)?.label || '工作空间'))
+const pageLabel = computed(() => String(route.meta.label || navItems.find(item => isActive(item))?.label || '工作空间'))
+
+function isActive(item: NavItem): boolean {
+  if (item.to === '/') return route.path === '/'
+  return route.path === item.to || route.path.startsWith(`${item.to}/`)
+}
 
 function showToast(payload: string | { message: string; type?: string }): void {
   const content = typeof payload === 'string' ? { message: payload } : payload
@@ -137,8 +144,8 @@ onMounted(() => {
       <div class="nav-label">工作空间</div>
       <nav class="primary-nav">
         <RouterLink v-for="item in navItems" :key="item.id" :to="item.to" custom v-slot="{ navigate }">
-          <button :class="['nav-item', { active: route.path === item.to }]" :aria-current="route.path === item.to ? 'page' : undefined" @click="navigate">
-            <UiIcon :name="item.icon" /><b>{{ item.label }}</b><UiIcon v-if="route.path === item.to" name="chevron" :size="13" />
+          <button :class="['nav-item', { active: isActive(item) }]" :aria-current="isActive(item) ? 'page' : undefined" @click="navigate">
+            <UiIcon :name="item.icon" /><b>{{ item.label }}</b><UiIcon v-if="isActive(item)" name="chevron" :size="13" />
           </button>
         </RouterLink>
       </nav>
