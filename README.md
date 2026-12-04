@@ -573,6 +573,7 @@ medix-agent-swarm/
 | `MEDIX_REQUIRE_AUTH` | 否 | `0` | 设为 `1` 后全部业务接口要求登录；前端登录页上线后开启 |
 | `MEDIX_TASK_RUNNER` | 否 | `1` | 进程内任务执行器开关；`0` 仅保留任务 API |
 | `MEDIX_TASK_PARALLEL` | 否 | `1` | 单个任务计划步骤的最大并发数 |
+| `MEDIX_TASK_RESUME` | 否 | `1` | 启动时自动续跑排队/中断任务；`0` 仅标记中断等待手动重跑 |
 | `MEDIX_DB_PATH` | 否 | `data/medix.db` | SQLite 文件路径 |
 | `MEDIX_REDIS_URL` | 否 | `redis://localhost:6379/0` | 预留 Redis 地址；当前主 API 尚未读取该变量 |
 | `MEDIX_CORS_ORIGINS` | 否 | 空（仅同源） | 逗号分隔的允许跨域来源；留空不启用 CORS |

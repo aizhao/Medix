@@ -25,6 +25,10 @@ class CreateTaskRequest(BaseModel):
     title: Optional[str] = None
 
 
+class TaskNoteRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
 def _store(request: Request) -> SQLiteStore:
     return request.app.state.store
 
@@ -170,11 +174,47 @@ async def rerun_task(task_id: str, request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
-    store.append_task_event(task_id, "task_created", {"mode": task["mode"], "title": task["title"], "rerun": True})
     runner = _runner(request)
     if runner is not None:
+        runner.reset(task_id)
         runner.submit(task_id)
+    store.append_task_event(task_id, "task_created", {"mode": task["mode"], "title": task["title"], "rerun": True})
     return task
+
+
+@router.post("/{task_id}/pause")
+async def pause_task(task_id: str, request: Request) -> Dict[str, Any]:
+    owner_id = resolve_owner(request)
+    store = _store(request)
+    task = _owned_task(request, task_id, owner_id)
+    if task["status"] != "running":
+        raise HTTPException(status_code=409, detail=f"当前状态不可暂停: {task['status']}")
+    updated = store.update_task_status(task_id, "paused", owner_id=owner_id)
+    store.append_task_event(task_id, "task_paused", {"source": "api"})
+    return updated or task
+
+
+@router.post("/{task_id}/resume")
+async def resume_task(task_id: str, request: Request) -> Dict[str, Any]:
+    owner_id = resolve_owner(request)
+    store = _store(request)
+    task = _owned_task(request, task_id, owner_id)
+    if task["status"] != "paused":
+        raise HTTPException(status_code=409, detail=f"当前状态不可恢复: {task['status']}")
+    updated = store.update_task_status(task_id, "running", owner_id=owner_id)
+    store.append_task_event(task_id, "task_resumed", {"source": "api"})
+    return updated or task
+
+
+@router.post("/{task_id}/notes")
+async def add_task_note(task_id: str, payload: TaskNoteRequest, request: Request) -> Dict[str, Any]:
+    """Append a user clarification; the runner reads it at the next step boundary."""
+    owner_id = resolve_owner(request)
+    store = _store(request)
+    task = _owned_task(request, task_id, owner_id)
+    if task["status"] in TERMINAL_STATUSES:
+        raise HTTPException(status_code=409, detail="任务已结束，无法追加说明")
+    return store.append_task_event(task_id, "user_note", {"text": payload.text.strip(), "source": "api"})
 
 
 @router.delete("/{task_id}")

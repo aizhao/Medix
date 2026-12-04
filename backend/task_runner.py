@@ -63,6 +63,18 @@ class TaskRunner:
         if task is not None and not task.done():
             task.cancel()
 
+    def reset(self, task_id: str) -> None:
+        """Drop the checkpoint so a rerun starts from a clean plan."""
+        CheckpointStore(self.checkpoint_dir).delete(task_id)
+        self.cancel_local(task_id)
+
+    def resume_pending(self, limit: int = 200) -> int:
+        """Resubmit tasks that were queued or interrupted before a restart."""
+        pending = self.store.list_tasks(status="interrupted", limit=limit) + self.store.list_tasks(status="queued", limit=limit)
+        for task in pending:
+            self.submit(task["id"])
+        return len(pending)
+
     def _emit(self, task_id: str, event_type: str, payload: Optional[Dict[str, Any]] = None) -> None:
         try:
             self.store.append_task_event(task_id, event_type, payload or {})
@@ -93,15 +105,16 @@ class TaskRunner:
 
     async def _run(self, task_id: str) -> None:
         task = self.store.get_task(task_id)
-        if task is None or task["status"] != "queued":
+        if task is None or task["status"] not in {"queued", "interrupted"}:
             return
+        resuming = task["status"] == "interrupted"
         try:
             task = self.store.update_task_status(task_id, "running")
         except ValueError:
             return
         if task is None:
             return
-        self._emit(task_id, "task_started", {"mode": task["mode"]})
+        self._emit(task_id, "task_started", {"mode": task["mode"], "resumed": resuming})
         used_tools = int(task.get("used_tools") or 0)
         budget = BudgetManager(
             tool_call_limit=int(task["budget_tools"]),
@@ -121,13 +134,14 @@ class TaskRunner:
             return
         self._emit(task_id, "plan_created", {"goal": plan.goal, "steps": [step.id for step in plan.steps]})
 
-        if task.get("session_id"):
+        if task.get("session_id") and not resuming:
             self.store.append_message(
                 str(task["session_id"]), "user", str(task["input"]), owner_id=str(task["owner_id"]),
                 metadata={"source": "task_input", "task_id": task_id},
             )
 
         buffer: list[str] = []
+        note_cursor = 0
 
         def flush_answers() -> None:
             if buffer:
@@ -145,8 +159,12 @@ class TaskRunner:
             self._emit(task_id, "stage", {"stage": stage, **data})
 
         async def handler(step: TaskStep, inputs: Dict[str, Any]) -> Dict[str, Any]:
-            nonlocal used_tools
+            nonlocal used_tools, note_cursor
             await self._wait_until_runnable(task_id)
+            boundary = self.store.list_task_events(task_id, after_seq=note_cursor, limit=2000)
+            notes = [str(event["payload"].get("text") or "") for event in boundary if event["type"] == "user_note"]
+            if boundary:
+                note_cursor = int(boundary[-1]["seq"])
             row = self.store.add_task_step(
                 task_id, kind="step", name=step.task[:80], input={"plan_step": step.id, "depends_on": step.depends_on}
             )
@@ -155,7 +173,7 @@ class TaskRunner:
             try:
                 result = await self.coordinator_provider().process(
                     question=step.task,
-                    context={"task_id": task_id, "mode": task["mode"], "plan_step": step.id, "upstream": inputs},
+                    context={"task_id": task_id, "mode": task["mode"], "plan_step": step.id, "upstream": inputs, "user_notes": notes},
                     session_id=task.get("session_id") or None,
                     enable_swarm=str(task["mode"]) != "quick",
                     user_id=str(task["owner_id"]),

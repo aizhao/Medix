@@ -77,18 +77,22 @@ async def recover_ingestion_state() -> None:
     store = getattr(app.state, "store", None) or SQLiteStore()
     app.state.store = store
     store.recover_incomplete_jobs()
+    store.recover_incomplete_tasks()
     if auth_required():
         admin = store.first_admin()
         if admin:
             store.claim_anonymous_data(admin["id"])
             claim_workspace_data(admin["id"])
     if os.getenv("MEDIX_TASK_RUNNER", "1").strip().lower() not in {"0", "false", "off"}:
-        app.state.task_runner = TaskRunner(
+        runner = TaskRunner(
             store,
             lambda: _coordinator(app),
             checkpoint_dir=str(PROJECT_ROOT / "data" / "checkpoints"),
             max_parallel=_positive_int_env("MEDIX_TASK_PARALLEL", 1),
         )
+        app.state.task_runner = runner
+        if os.getenv("MEDIX_TASK_RESUME", "1").strip().lower() not in {"0", "false", "off"}:
+            runner.resume_pending()
 
 
 def _coordinator(app: FastAPI) -> SwarmCoordinator:

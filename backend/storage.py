@@ -714,6 +714,16 @@ class SQLiteStore:
             row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             return self._task_dict(row)
 
+    def recover_incomplete_tasks(self) -> int:
+        """Mark tasks whose in-process runner died at restart as interrupted."""
+        now = self._now()
+        with self._lock, self._connect() as db:
+            cursor = db.execute(
+                "UPDATE tasks SET status='interrupted',error='服务重启，任务已中断',updated_at=? WHERE status IN ('running','paused','waiting_approval')",
+                (now,),
+            )
+            return cursor.rowcount
+
     def delete_task(self, task_id: str, owner_id: Optional[str] = None) -> bool:
         with self._lock, self._connect() as db:
             query, params = "SELECT 1 FROM tasks WHERE id=?", [task_id]
