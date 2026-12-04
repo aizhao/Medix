@@ -15,18 +15,22 @@ const sessions = useSessionStore()
 const route = useRoute()
 const router = useRouter()
 
-const navItems: NavItem[] = [
+const primaryNav: NavItem[] = [
   { id: 'home', label: '首页', icon: 'home', to: '/' },
-  { id: 'chat', label: '临床问答', icon: 'chat', to: '/chat' },
   { id: 'research', label: '深度研究', icon: 'layers', to: '/research/new' },
-  { id: 'tasks', label: '任务中心', icon: 'gantt', to: '/tasks' },
+  { id: 'chat', label: '临床问答', icon: 'chat', to: '/chat' },
   { id: 'knowledge', label: '知识库', icon: 'library', to: '/knowledge' },
+  { id: 'tasks', label: '任务中心', icon: 'gantt', to: '/tasks' },
+]
+const moreNav: NavItem[] = [
   { id: 'analysis', label: '数据分析', icon: 'chart', to: '/analysis' },
   { id: 'archives', label: '档案分析', icon: 'archive', to: '/archives' },
   { id: 'approvals', label: '审批中心', icon: 'shield', to: '/approvals' },
   { id: 'traces', label: '轨迹可视化', icon: 'gantt', to: '/traces' },
   { id: 'operations', label: '运行监控', icon: 'activity', to: '/operations' },
 ]
+const navItems = [...primaryNav, ...moreNav]
+const moreOpen = ref(moreNav.some(item => isActive(item)))
 
 const sidebarOpen = ref(false)
 const theme = ref(localStorage.getItem('medix-theme') || 'light')
@@ -126,7 +130,10 @@ watch(theme, value => {
   localStorage.setItem('medix-theme', value)
 }, { immediate: true })
 
-watch(() => route.path, () => { sidebarOpen.value = false })
+watch(() => route.path, () => {
+  sidebarOpen.value = false
+  if (moreNav.some(item => isActive(item))) moreOpen.value = true
+})
 
 onMounted(() => {
   checkHealth()
@@ -143,11 +150,21 @@ onMounted(() => {
       <button class="new-chat" :disabled="sessions.busy" @click="startNew"><UiIcon name="plus" :size="17" />新建咨询<kbd>＋</kbd></button>
       <div class="nav-label">工作空间</div>
       <nav class="primary-nav">
-        <RouterLink v-for="item in navItems" :key="item.id" :to="item.to" custom v-slot="{ navigate }">
+        <RouterLink v-for="item in primaryNav" :key="item.id" :to="item.to" custom v-slot="{ navigate }">
           <button :class="['nav-item', { active: isActive(item) }]" :aria-current="isActive(item) ? 'page' : undefined" @click="navigate">
             <UiIcon :name="item.icon" /><b>{{ item.label }}</b><UiIcon v-if="isActive(item)" name="chevron" :size="13" />
           </button>
         </RouterLink>
+        <button :class="['nav-item', 'nav-more-toggle', { active: moreNav.some(item => isActive(item)) }]" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">
+          <UiIcon name="panel" /><b>更多工具</b><UiIcon name="chevron" :size="13" :class="['nav-more-chevron', { open: moreOpen }]" />
+        </button>
+        <nav v-show="moreOpen" class="nav-more-group">
+          <RouterLink v-for="item in moreNav" :key="item.id" :to="item.to" custom v-slot="{ navigate }">
+            <button :class="['nav-item', { active: isActive(item) }]" :aria-current="isActive(item) ? 'page' : undefined" @click="navigate">
+              <UiIcon :name="item.icon" /><b>{{ item.label }}</b><UiIcon v-if="isActive(item)" name="chevron" :size="13" />
+            </button>
+          </RouterLink>
+        </nav>
       </nav>
       <div class="sidebar-section">
         <div class="section-label">最近会话<span>{{ sessions.items.length }}</span></div>
@@ -196,3 +213,11 @@ onMounted(() => {
     </main>
   </div>
 </template>
+
+<style scoped>
+.nav-more-toggle .nav-more-chevron { margin-left: auto; transition: transform .16s var(--ease); }
+.nav-more-toggle .nav-more-chevron.open { transform: rotate(90deg); }
+.nav-more-group { display: flex; flex-direction: column; gap: 5px; margin-left: 15px; padding-left: 10px; border-left: 1px solid var(--line-strong); }
+.nav-more-group .nav-item { padding-left: 8px; }
+@media (max-width: 760px) { .nav-more-group { margin-left: 0; padding-left: 0; border-left: 0; } }
+</style>
