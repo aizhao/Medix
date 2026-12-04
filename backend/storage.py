@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -103,6 +104,69 @@ class SQLiteStore:
             );
             CREATE INDEX IF NOT EXISTS idx_memories_user_status ON memories(user_id, status);
             CREATE INDEX IF NOT EXISTS idx_memories_source_session ON memories(source_session_id);
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL DEFAULT '',
+                owner_id TEXT NOT NULL DEFAULT 'anonymous',
+                title TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT 'quick',
+                status TEXT NOT NULL DEFAULT 'queued',
+                input TEXT NOT NULL DEFAULT '',
+                result_json TEXT NOT NULL DEFAULT '{}',
+                error TEXT NOT NULL DEFAULT '',
+                budget_tools INTEGER NOT NULL DEFAULT 40,
+                budget_ms INTEGER NOT NULL DEFAULT 1200000,
+                used_tools INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id);
+            CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+            CREATE TABLE IF NOT EXISTS task_steps (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                parent_id TEXT,
+                seq INTEGER NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'step',
+                name TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                input_json TEXT NOT NULL DEFAULT '{}',
+                output_json TEXT NOT NULL DEFAULT '{}',
+                error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                FOREIGN KEY(task_id) REFERENCES tasks(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_steps_task ON task_steps(task_id, seq);
+            CREATE TABLE IF NOT EXISTS task_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(task_id) REFERENCES tasks(id),
+                UNIQUE(task_id, seq)
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, seq);
+            CREATE TABLE IF NOT EXISTS task_artifacts (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'file',
+                name TEXT NOT NULL DEFAULT '',
+                path TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(task_id) REFERENCES tasks(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id, created_at);
             """)
             # Migrate databases created by the initial MVP.
             columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
@@ -515,3 +579,269 @@ class SQLiteStore:
             cursor = db.execute("UPDATE ingest_jobs SET status='interrupted',error_code='service_restarted',error_message='服务重启，中断任务可重试',updated_at=?,finished_at=? WHERE status IN ('queued','running')", (now, now))
             db.execute("UPDATE documents SET status='interrupted',current_stage='interrupted',error_code='service_restarted',error_message='服务重启，中断任务可重试',updated_at=? WHERE status IN ('processing','indexing')", (now,))
             return cursor.rowcount
+
+    # ------------------------------------------------------------------
+    # Tasks: one user message produces one task with steps, events, artifacts
+    # ------------------------------------------------------------------
+
+    TASK_TRANSITIONS: Dict[str, set] = {
+        "queued": {"running", "cancelled"},
+        "running": {"paused", "waiting_approval", "completed", "failed", "cancelled", "interrupted"},
+        "paused": {"running", "cancelled"},
+        "waiting_approval": {"running", "cancelled"},
+        "interrupted": {"queued", "running", "cancelled"},
+        "failed": {"queued"},
+        "cancelled": {"queued"},
+        "completed": set(),
+    }
+
+    @staticmethod
+    def _task_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        data = dict(row)
+        data["result"] = json.loads(data.pop("result_json") or "{}")
+        return data
+
+    @staticmethod
+    def _task_step_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        data = dict(row)
+        data["input"] = json.loads(data.pop("input_json") or "{}")
+        data["output"] = json.loads(data.pop("output_json") or "{}")
+        return data
+
+    @staticmethod
+    def _json(value: Any) -> str:
+        return json.dumps(value if value is not None else {}, ensure_ascii=False, default=str)
+
+    def create_task(
+        self,
+        *,
+        session_id: str = "",
+        owner_id: str = "anonymous",
+        title: str = "",
+        mode: str = "quick",
+        input_text: str = "",
+        budget_tools: int = 40,
+        budget_ms: int = 1_200_000,
+        task_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        task_id = task_id or uuid.uuid4().hex
+        now = self._now()
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO tasks(id,session_id,owner_id,title,mode,status,input,budget_tools,budget_ms,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (task_id, str(session_id), str(owner_id), str(title)[:200], str(mode), "queued", str(input_text), int(budget_tools), int(budget_ms), now, now),
+            )
+            row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return self._task_dict(row)
+
+    def get_task(self, task_id: str, owner_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        query, params = "SELECT * FROM tasks WHERE id=?", [task_id]
+        if owner_id is not None:
+            query += " AND owner_id=?"
+            params.append(str(owner_id))
+        with self._connect() as db:
+            row = db.execute(query, params).fetchone()
+            return self._task_dict(row) if row else None
+
+    def list_tasks(
+        self,
+        owner_id: Optional[str] = None,
+        *,
+        status: Optional[str] = None,
+        mode: Optional[str] = None,
+        session_id: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        for column, value in (("owner_id", owner_id), ("status", status), ("mode", mode), ("session_id", session_id)):
+            if value is not None:
+                clauses.append(f"{column}=?")
+                params.append(str(value))
+        query = "SELECT * FROM tasks"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        params.extend([max(1, min(int(limit), 200)), max(0, int(offset))])
+        with self._connect() as db:
+            return [self._task_dict(row) for row in db.execute(query, params)]
+
+    def update_task_status(self, task_id: str, status: str, owner_id: Optional[str] = None, **fields: Any) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as db:
+            query, params = "SELECT * FROM tasks WHERE id=?", [task_id]
+            if owner_id is not None:
+                query += " AND owner_id=?"
+                params.append(str(owner_id))
+            row = db.execute(query, params).fetchone()
+            if row is None:
+                return None
+            current = str(row["status"])
+            if status != current and status not in self.TASK_TRANSITIONS.get(current, set()):
+                raise ValueError(f"非法任务状态迁移: {current} -> {status}")
+            now = self._now()
+            updates: Dict[str, Any] = {"status": status, "updated_at": now}
+            if status == "running" and not row["started_at"]:
+                updates["started_at"] = now
+            if status in {"completed", "failed", "cancelled"}:
+                updates["finished_at"] = now
+            allowed = {"result", "error", "used_tools", "budget_tools", "budget_ms", "title", "mode"}
+            for key, value in fields.items():
+                if key not in allowed:
+                    raise ValueError(f"不支持的任务字段: {key}")
+                updates["result_json" if key == "result" else key] = self._json(value) if key == "result" else value
+            assignments = ", ".join(f"{key}=?" for key in updates)
+            db.execute(f"UPDATE tasks SET {assignments} WHERE id=?", [*updates.values(), task_id])
+            updated = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return self._task_dict(updated)
+
+    def requeue_task(self, task_id: str, owner_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Reset a failed/interrupted/cancelled task for a fresh P0 rerun."""
+        task = self.get_task(task_id, owner_id=owner_id)
+        if task is None:
+            return None
+        if str(task["status"]) not in {"failed", "interrupted", "cancelled"}:
+            raise ValueError(f"当前状态不可重跑: {task['status']}")
+        with self._lock, self._connect() as db:
+            now = self._now()
+            db.execute(
+                "UPDATE tasks SET status='queued',error='',result_json='{}',used_tools=0,started_at=NULL,finished_at=NULL,updated_at=? WHERE id=?",
+                (now, task_id),
+            )
+            db.execute("DELETE FROM task_steps WHERE task_id=?", (task_id,))
+            db.execute("DELETE FROM task_events WHERE task_id=?", (task_id,))
+            db.execute("DELETE FROM task_artifacts WHERE task_id=?", (task_id,))
+            row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return self._task_dict(row)
+
+    def delete_task(self, task_id: str, owner_id: Optional[str] = None) -> bool:
+        with self._lock, self._connect() as db:
+            query, params = "SELECT 1 FROM tasks WHERE id=?", [task_id]
+            if owner_id is not None:
+                query += " AND owner_id=?"
+                params.append(str(owner_id))
+            if db.execute(query, params).fetchone() is None:
+                return False
+            db.execute("DELETE FROM task_steps WHERE task_id=?", (task_id,))
+            db.execute("DELETE FROM task_events WHERE task_id=?", (task_id,))
+            db.execute("DELETE FROM task_artifacts WHERE task_id=?", (task_id,))
+            db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+            return True
+
+    def add_task_step(
+        self,
+        task_id: str,
+        *,
+        kind: str = "step",
+        name: str = "",
+        parent_id: Optional[str] = None,
+        status: str = "pending",
+        input: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        step_id = uuid.uuid4().hex
+        now = self._now()
+        with self._lock, self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT COALESCE(MAX(seq),0)+1 AS seq FROM task_steps WHERE task_id=?", (task_id,)).fetchone()
+            seq = int(row["seq"])
+            db.execute(
+                "INSERT INTO task_steps(id,task_id,parent_id,seq,kind,name,status,input_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (step_id, task_id, parent_id, seq, str(kind), str(name)[:200], str(status), self._json(input), now, now),
+            )
+            db.commit()
+            created = db.execute("SELECT * FROM task_steps WHERE id=?", (step_id,)).fetchone()
+            return self._task_step_dict(created)
+
+    def update_task_step(self, step_id: str, *, status: Optional[str] = None, output: Optional[Dict[str, Any]] = None, error: Optional[str] = None, input: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        with self._lock, self._connect() as db:
+            row = db.execute("SELECT * FROM task_steps WHERE id=?", (step_id,)).fetchone()
+            if row is None:
+                return None
+            now = self._now()
+            updates: Dict[str, Any] = {"updated_at": now}
+            if status is not None:
+                updates["status"] = str(status)
+                if status == "running" and not row["started_at"]:
+                    updates["started_at"] = now
+                if status in {"completed", "failed", "skipped"}:
+                    updates["finished_at"] = now
+            if output is not None:
+                updates["output_json"] = self._json(output)
+            if input is not None:
+                updates["input_json"] = self._json(input)
+            if error is not None:
+                updates["error"] = str(error)[:2000]
+            assignments = ", ".join(f"{key}=?" for key in updates)
+            db.execute(f"UPDATE task_steps SET {assignments} WHERE id=?", [*updates.values(), step_id])
+            updated = db.execute("SELECT * FROM task_steps WHERE id=?", (step_id,)).fetchone()
+            return self._task_step_dict(updated)
+
+    def list_task_steps(self, task_id: str) -> List[Dict[str, Any]]:
+        with self._connect() as db:
+            return [self._task_step_dict(row) for row in db.execute("SELECT * FROM task_steps WHERE task_id=? ORDER BY seq", (task_id,))]
+
+    def append_task_event(self, task_id: str, event_type: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Assign the next per-task sequence number atomically for SSE replay."""
+        now = self._now()
+        with self._lock, self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT COALESCE(MAX(seq),0)+1 AS seq FROM task_events WHERE task_id=?", (task_id,)).fetchone()
+            seq = int(row["seq"])
+            cursor = db.execute(
+                "INSERT INTO task_events(task_id,seq,type,payload_json,created_at) VALUES(?,?,?,?,?)",
+                (task_id, seq, str(event_type), self._json(payload), now),
+            )
+            db.commit()
+            return {
+                "id": int(cursor.lastrowid),
+                "task_id": task_id,
+                "seq": seq,
+                "type": str(event_type),
+                "payload": payload or {},
+                "created_at": now,
+            }
+
+    def list_task_events(self, task_id: str, after_seq: int = 0, limit: int = 500) -> List[Dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT * FROM task_events WHERE task_id=? AND seq>? ORDER BY seq LIMIT ?",
+                (task_id, max(0, int(after_seq)), max(1, min(int(limit), 2000))),
+            )
+            events = []
+            for row in rows:
+                data = dict(row)
+                data["payload"] = json.loads(data.pop("payload_json") or "{}")
+                events.append(data)
+            return events
+
+    def add_task_artifact(
+        self,
+        task_id: str,
+        *,
+        kind: str = "file",
+        name: str = "",
+        path: str = "",
+        mime_type: str = "",
+        size_bytes: int = 0,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        artifact_id = uuid.uuid4().hex
+        now = self._now()
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO task_artifacts(id,task_id,kind,name,path,mime_type,size_bytes,metadata_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (artifact_id, task_id, str(kind), str(name)[:200], str(path), str(mime_type), int(size_bytes), self._json(metadata), now),
+            )
+            row = db.execute("SELECT * FROM task_artifacts WHERE id=?", (artifact_id,)).fetchone()
+            data = dict(row)
+            data["metadata"] = json.loads(data.pop("metadata_json") or "{}")
+            return data
+
+    def list_task_artifacts(self, task_id: str) -> List[Dict[str, Any]]:
+        with self._connect() as db:
+            items = []
+            for row in db.execute("SELECT * FROM task_artifacts WHERE task_id=? ORDER BY created_at", (task_id,)):
+                data = dict(row)
+                data["metadata"] = json.loads(data.pop("metadata_json") or "{}")
+                items.append(data)
+            return items
