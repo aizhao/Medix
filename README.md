@@ -101,6 +101,7 @@ MediX 是一个 Python、FastAPI 与 Vue 3 构建的医学 AI 应用。它将急
 - 动态 SubAgent 管理：按能力路由、空闲实例复用、最大并发与空闲回收。
 - 工作区与代码沙箱：任务级目录隔离、路径穿越防护；`python -I` 受限环境子进程执行、超时强杀与输出截断。
 - 深度研究流水线：检索规划 → 知识库/网络并行检索 → MedRGAG 融合 → 证据综合 → 报告成稿，全流程可检查点恢复。
+- PubMed 适配器：Europe PMC REST 优先、NCBI E-utilities 兜底，返回 PMID/DOI/期刊/年份/作者与摘要（不取全文），可被 `pubmed_search` Skill 直接调用。
 - 数据分析与交付物：CSV/TSV 列类型检测、描述统计与 Pearson 相关性；Markdown 报告转 Word（标题/表格/粗体）、多工作表 Excel；zip/tar 档案只读分析与防 zip-slip 文本抽取。
 - Harness Hooks 控制面：生命周期钩子（task/step/tool 事件）、优先级调度、门控事件否决、异常隔离与连续失败熔断。
 - HITL 审批：敏感操作识别、策略自动放行/拒绝、人工审批、超时过期与全流程审计日志。
@@ -418,7 +419,7 @@ flowchart TD
 | `backend/` | REST/SSE、知识库任务、文件服务、SQLite 持久化 |
 | `agents/` | 三类专业 Agent、LeadAgent、Swarm 协作与 Deep Agent Runtime |
 | `.claude/skills/` | 可自动发现、转成 function calling 的医学工具 |
-| `knowledge/` | 解析检索、网络搜索、MedRGAG、证据综合与 Evidence Gate、深度研究与数据分析、交付物生成、档案分析 |
+| `knowledge/` | 解析检索、网络搜索、PubMed 适配、MedRGAG、证据综合与 Evidence Gate、深度研究与数据分析、交付物生成、档案分析 |
 | `memory/` | SQLite 短期上下文、可选 Mem0、摘要与熵管理 |
 | `constraints/` | Agent 能力约束、禁用行为、输出自动修复与 Harness Hooks 控制面 |
 | `core/` | LLMClient、SkillRegistry、MCP 网关、上下文管理、工作区与沙箱、HITL 审批、轨迹可视化 |
@@ -579,6 +580,9 @@ medix-agent-swarm/
 | `MEDIX_TASK_CASSETTE` | 否 | `off` | 任务级步骤录像模式：`off`/`record`/`replay` |
 | `MEDIX_CASSETTE_DIR` | 否 | `data/cassettes` | 录像目录；LLM 交换为 `<name>.jsonl`，任务为 `tasks/<id>.json` |
 | `MEDIX_CASSETTE_NAME` | 否 | `default` | LLM 录像文件名，用于区分不同录制批次 |
+| `MEDIX_PUBMED_SOURCE` | 否 | `auto` | PubMed 提供方：`auto`/`europepmc`/`eutils` |
+| `MEDIX_PUBMED_TIMEOUT` | 否 | `10` | 单次 PubMed 请求超时（秒） |
+| `MEDIX_PUBMED_RETRIES` | 否 | `1` | 每个 PubMed 提供方的失败重试次数 |
 | `MEDIX_DB_PATH` | 否 | `data/medix.db` | SQLite 文件路径 |
 | `MEDIX_REDIS_URL` | 否 | `redis://localhost:6379/0` | 预留 Redis 地址；当前主 API 尚未读取该变量 |
 | `MEDIX_CORS_ORIGINS` | 否 | 空（仅同源） | 逗号分隔的允许跨域来源；留空不启用 CORS |
