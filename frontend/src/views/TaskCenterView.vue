@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { api, apiFetch } from '../api/client'
 
 interface TaskStep {
@@ -51,7 +50,6 @@ interface Task {
   artifacts?: Artifact[]
 }
 
-const router = useRouter()
 const tasks = ref<Task[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -174,9 +172,8 @@ onUnmounted(() => { if (timer) window.clearInterval(timer) })
 </script>
 
 <template>
-  <main class="task-page">
+  <div class="task-page">
     <header class="task-topbar">
-      <button class="back-link" @click="router.push('/')">← 返回工作台</button>
       <div class="task-title"><h1>任务中心</h1><span>{{ runningCount }} 个进行中 · 共 {{ tasks.length }} 个</span></div>
       <button class="refresh-btn" :disabled="loading" @click="loadTasks">刷新</button>
     </header>
@@ -282,13 +279,12 @@ onUnmounted(() => { if (timer) window.clearInterval(timer) })
         </div>
       </aside>
     </div>
-  </main>
+  </div>
 </template>
 
 <style scoped>
-.task-page { min-height: 100vh; background: #f4f6f5; padding: 24px 28px 48px; color: #102d2a; }
+.task-page { min-height: calc(100vh - 130px); color: #102d2a; }
 .task-topbar { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }
-.back-link { border: 1px solid #d7e0dc; background: #fff; border-radius: 9px; padding: 8px 12px; font-size: 13px; color: #37474a; cursor: pointer; }
 .task-title { flex: 1; }
 .task-title h1 { margin: 0; font-size: 22px; }
 .task-title span { font-size: 12px; color: #6b7c78; }
