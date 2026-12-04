@@ -25,6 +25,8 @@ from knowledge.archive_analysis import ArchiveAnalysisWorkflow
 from knowledge.data_analysis import AnalysisResult, analyze_table, to_markdown
 from knowledge.deliverables import result_to_docx, result_to_xlsx
 
+from .auth import auth_required, resolve_owner
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = Path(
     os.getenv("MEDIX_WORKSPACE_DIR", str(PROJECT_ROOT / "data" / "workspace"))
@@ -62,6 +64,51 @@ async def _read_json_body(request: Request) -> Dict[str, Any]:
     except (ValueError, json.JSONDecodeError):
         raise HTTPException(status_code=400, detail="请求体必须是 JSON")
     return body if isinstance(body, dict) else {}
+
+
+def _visible(record: Dict[str, Any], owner_id: str) -> bool:
+    record_owner = str(record.get("owner_id") or "")
+    if record_owner == owner_id:
+        return True
+    # Records written before ownership existed stay visible while the service
+    # runs without auth, and are claimed by the first admin at startup.
+    if not record_owner:
+        return not auth_required() or owner_id == "anonymous"
+    return False
+
+
+def _load_owned(path: Path, owner_id: str) -> Dict[str, Any]:
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="记录不存在")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if not _visible(record, owner_id):
+        raise HTTPException(status_code=404, detail="记录不存在")
+    return record
+
+
+def claim_workspace_data(owner_id: str) -> int:
+    """Stamp legacy analysis/archive/trace records with an owner id."""
+    if not owner_id:
+        return 0
+    claimed = 0
+    for directory, pattern in (
+        (ANALYSIS_DIR, "*/meta.json"),
+        (ARCHIVE_DIR, "*/meta.json"),
+        (TRACE_DIR, "*.json"),
+    ):
+        if not directory.exists():
+            continue
+        for meta in directory.glob(pattern):
+            try:
+                record = json.loads(meta.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict) or record.get("owner_id"):
+                continue
+            record["owner_id"] = owner_id
+            meta.write_text(json.dumps(record, ensure_ascii=False, default=str), encoding="utf-8")
+            claimed += 1
+    return claimed
 
 
 # ---------------------------------------------------------------------------
@@ -137,7 +184,8 @@ def _decide_approval(verdict: str, request_id: str, body: Dict[str, Any]) -> Dic
 # ---------------------------------------------------------------------------
 
 @router.post("/analysis")
-async def create_analysis(file: UploadFile = File(...)) -> Dict[str, Any]:
+async def create_analysis(request: Request, file: UploadFile = File(...)) -> Dict[str, Any]:
+    owner_id = resolve_owner(request)
     raw = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="文件超过 20MB 上限")
@@ -155,6 +203,7 @@ async def create_analysis(file: UploadFile = File(...)) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"无法解析数据文件: {exc}")
     record = {
         "id": analysis_id,
+        "owner_id": owner_id,
         "filename": Path(file.filename or source_path.name).name,
         "created_at": time.time(),
         "markdown": to_markdown(result),
@@ -167,7 +216,8 @@ async def create_analysis(file: UploadFile = File(...)) -> Dict[str, Any]:
 
 
 @router.get("/analysis")
-async def list_analysis() -> list[Dict[str, Any]]:
+async def list_analysis(request: Request) -> list[Dict[str, Any]]:
+    owner_id = resolve_owner(request)
     items: list[Dict[str, Any]] = []
     if not ANALYSIS_DIR.exists():
         return items
@@ -177,18 +227,20 @@ async def list_analysis() -> list[Dict[str, Any]]:
             record = json.loads(meta.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        if not _visible(record, owner_id):
+            continue
         items.append(_analysis_summary(record))
     return items
 
 
 @router.get("/analysis/{analysis_id}")
-async def get_analysis(analysis_id: str) -> Dict[str, Any]:
-    return _load_analysis(analysis_id)
+async def get_analysis(analysis_id: str, request: Request) -> Dict[str, Any]:
+    return _load_owned(ANALYSIS_DIR / _safe_id(analysis_id) / "meta.json", resolve_owner(request))
 
 
 @router.get("/analysis/{analysis_id}/export")
-async def export_analysis(analysis_id: str, fmt: str = "docx") -> FileResponse:
-    record = _load_analysis(analysis_id)
+async def export_analysis(analysis_id: str, request: Request, fmt: str = "docx") -> FileResponse:
+    record = _load_owned(ANALYSIS_DIR / _safe_id(analysis_id) / "meta.json", resolve_owner(request))
     result = AnalysisResult(**record["result"])
     folder = ANALYSIS_DIR / _safe_id(analysis_id)
     stem = Path(record["filename"]).stem or "analysis"
@@ -219,20 +271,14 @@ def _analysis_summary(record: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _load_analysis(analysis_id: str) -> Dict[str, Any]:
-    meta = ANALYSIS_DIR / _safe_id(analysis_id) / "meta.json"
-    if not meta.exists():
-        raise HTTPException(status_code=404, detail="分析记录不存在")
-    return json.loads(meta.read_text(encoding="utf-8"))
-
-
 # ---------------------------------------------------------------------------
 # 档案分析
 # ---------------------------------------------------------------------------
-
 @router.post("/archive")
-async def create_archive_analysis(file: UploadFile = File(...)) -> Dict[str, Any]:
+async def create_archive_analysis(request: Request, file: UploadFile = File(...)) -> Dict[str, Any]:
+    owner_id = resolve_owner(request)
     name = Path(file.filename or "archive.zip").name
+
     if not name.lower().endswith(ARCHIVE_SUFFIXES):
         raise HTTPException(status_code=400, detail="仅支持 zip / tar 归档文件")
     raw = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -257,6 +303,7 @@ async def create_archive_analysis(file: UploadFile = File(...)) -> Dict[str, Any
     ]
     record = {
         "id": archive_id,
+        "owner_id": owner_id,
         "filename": name,
         "created_at": time.time(),
         "summary": output.get("summary") or {},
@@ -271,7 +318,8 @@ async def create_archive_analysis(file: UploadFile = File(...)) -> Dict[str, Any
 
 
 @router.get("/archive")
-async def list_archive_analysis() -> list[Dict[str, Any]]:
+async def list_archive_analysis(request: Request) -> list[Dict[str, Any]]:
+    owner_id = resolve_owner(request)
     items: list[Dict[str, Any]] = []
     if not ARCHIVE_DIR.exists():
         return items
@@ -280,6 +328,8 @@ async def list_archive_analysis() -> list[Dict[str, Any]]:
         try:
             record = json.loads(meta.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            continue
+        if not _visible(record, owner_id):
             continue
         summary = record.get("summary") or {}
         items.append(
@@ -297,11 +347,8 @@ async def list_archive_analysis() -> list[Dict[str, Any]]:
 
 
 @router.get("/archive/{archive_id}")
-async def get_archive_analysis(archive_id: str) -> Dict[str, Any]:
-    meta = ARCHIVE_DIR / _safe_id(archive_id) / "meta.json"
-    if not meta.exists():
-        raise HTTPException(status_code=404, detail="档案分析记录不存在")
-    return json.loads(meta.read_text(encoding="utf-8"))
+async def get_archive_analysis(archive_id: str, request: Request) -> Dict[str, Any]:
+    return _load_owned(ARCHIVE_DIR / _safe_id(archive_id) / "meta.json", resolve_owner(request))
 
 
 # ---------------------------------------------------------------------------
@@ -309,15 +356,20 @@ async def get_archive_analysis(archive_id: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 @router.get("/traces")
-async def list_traces(limit: int = 50) -> list[Dict[str, Any]]:
+async def list_traces(request: Request, limit: int = 50) -> list[Dict[str, Any]]:
+    owner_id = resolve_owner(request)
     items: list[Dict[str, Any]] = []
     if not TRACE_DIR.exists():
         return items
     paths = sorted(TRACE_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for path in paths[: max(1, min(limit, 200))]:
+    for path in paths:
+        if len(items) >= max(1, min(limit, 200)):
+            break
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            continue
+        if not _visible(data, owner_id):
             continue
         items.append(
             {
@@ -329,11 +381,8 @@ async def list_traces(limit: int = 50) -> list[Dict[str, Any]]:
 
 
 @router.get("/traces/{trace_id}")
-async def get_trace(trace_id: str) -> Dict[str, Any]:
-    path = TRACE_DIR / f"{_safe_id(trace_id)}.json"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="轨迹不存在")
-    return json.loads(path.read_text(encoding="utf-8"))
+async def get_trace(trace_id: str, request: Request) -> Dict[str, Any]:
+    return _load_owned(TRACE_DIR / f"{_safe_id(trace_id)}.json", resolve_owner(request))
 
 
 def record_chat_trace(
@@ -343,6 +392,7 @@ def record_chat_trace(
     evidence_trace: Optional[Dict[str, Any]],
     latency_ms: Optional[int] = None,
     mode: Optional[str] = None,
+    owner_id: str = "",
 ) -> Optional[str]:
     """Best-effort trace capture so the chat pipeline feeds the waterfall view."""
     try:
@@ -378,6 +428,7 @@ def record_chat_trace(
             "id": request_id,
             "request_id": request_id,
             "session_id": session_id,
+            "owner_id": owner_id,
             "question": question,
             "mode": mode,
             "created_at": time.time(),

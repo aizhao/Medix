@@ -20,10 +20,10 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from agents import SwarmCoordinator
 
-from .auth import router as auth_router
+from .auth import auth_required, resolve_owner, router as auth_router
 from .schemas import ChatRequest, ChatResponse, SessionMessage, SessionResponse
 from .storage import SQLiteStore
-from .workspace_api import record_chat_trace, router as workspace_router
+from .workspace_api import claim_workspace_data, record_chat_trace, router as workspace_router
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -72,7 +72,13 @@ app.include_router(auth_router)
 async def recover_ingestion_state() -> None:
     """Make interrupted ingestion visible and retryable after a restart."""
     store = getattr(app.state, "store", None) or SQLiteStore()
+    app.state.store = store
     store.recover_incomplete_jobs()
+    if auth_required():
+        admin = store.first_admin()
+        if admin:
+            store.claim_anonymous_data(admin["id"])
+            claim_workspace_data(admin["id"])
 
 
 def _state(request: Request) -> Dict[str, Any]:
@@ -173,9 +179,13 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
     state = _state(request)
     session_id = payload.session_id or str(uuid.uuid4())
     store = state["store"]
+    owner_id = resolve_owner(request, fallback=payload.user_id)
+    existing_owner = store.get_session_owner(session_id)
+    if existing_owner is not None and existing_owner != owner_id:
+        raise HTTPException(status_code=403, detail="无权访问该会话")
     persist_conversation = str(payload.context.get("evaluation_mode") or "") != "rag_only"
     if persist_conversation:
-        store.append_message(session_id, "user", payload.message, metadata={"source": "user_input", "user_id": payload.user_id, "request_id": request_id}, owner_id=payload.user_id)
+        store.append_message(session_id, "user", payload.message, metadata={"source": "user_input", "user_id": owner_id, "request_id": request_id}, owner_id=owner_id)
 
     try:
         result = await state["coordinator"].process(
@@ -183,11 +193,11 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
             context=payload.context,
             session_id=session_id,
             enable_swarm=payload.enable_swarm,
-            user_id=payload.user_id,
+            user_id=owner_id,
         )
     except Exception as exc:
         if persist_conversation:
-            store.append_message(session_id, "assistant", "医学问答服务暂时不可用。", metadata={"status": "failed", "error": str(exc)[:1000], "request_id": request_id, "source": "api_error"}, owner_id=payload.user_id)
+            store.append_message(session_id, "assistant", "医学问答服务暂时不可用。", metadata={"status": "failed", "error": str(exc)[:1000], "request_id": request_id, "source": "api_error"}, owner_id=owner_id)
         raise HTTPException(status_code=502, detail=f"医学问答服务暂时不可用: {exc}") from exc
 
     answer = str(result.get("answer") or "抱歉，系统未能生成回答。")
@@ -229,20 +239,25 @@ async def chat(payload: ChatRequest, request: Request) -> ChatResponse:
         ],
     })
     if persist_conversation:
-        store.append_message(session_id, "assistant", answer, metadata=message_metadata, owner_id=payload.user_id)
+        store.append_message(session_id, "assistant", answer, metadata=message_metadata, owner_id=owner_id)
     return response
 
 
 @app.post("/api/v1/chat/stream")
 async def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
     """SSE endpoint: streams pipeline stages and real answer deltas."""
+    owner_id = resolve_owner(request, fallback=payload.user_id)
+    state = _state(request)
+    session_id = payload.session_id or str(uuid.uuid4())
+    existing_owner = state["store"].get_session_owner(session_id)
+    if existing_owner is not None and existing_owner != owner_id:
+        raise HTTPException(status_code=403, detail="无权访问该会话")
+
     async def events():
         started = time.perf_counter()
         request_id = str(uuid.uuid4())
-        state = _state(request)
-        session_id = payload.session_id or str(uuid.uuid4())
         store = state["store"]
-        store.append_message(session_id, "user", payload.message, metadata={"source": "user_input", "user_id": payload.user_id, "request_id": request_id}, owner_id=payload.user_id)
+        store.append_message(session_id, "user", payload.message, metadata={"source": "user_input", "user_id": owner_id, "request_id": request_id}, owner_id=owner_id)
 
         def emit(event: str, data: Dict[str, Any]) -> str:
             return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -266,7 +281,7 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
                     context=payload.context,
                     session_id=session_id,
                     enable_swarm=payload.enable_swarm,
-                    user_id=payload.user_id,
+                    user_id=owner_id,
                     token_sink=token_sink,
                     event_sink=event_sink,
                 )
@@ -331,7 +346,7 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
                     for item in (result.get("tool_results") or [])
                 ],
             })
-            store.append_message(session_id, "assistant", answer, metadata=message_metadata, owner_id=payload.user_id)
+            store.append_message(session_id, "assistant", answer, metadata=message_metadata, owner_id=owner_id)
             record_chat_trace(
                 request_id=request_id,
                 session_id=session_id,
@@ -339,11 +354,12 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
                 evidence_trace=evidence_trace,
                 latency_ms=response.latency_ms,
                 mode=response.mode,
+                owner_id=owner_id,
             )
             yield emit("completed", response.model_dump())
         except Exception as exc:
             error_message = f"医学问答服务暂时不可用: {exc}"
-            store.append_message(session_id, "assistant", "医学问答服务暂时不可用。", metadata={"status": "failed", "error": str(exc)[:1000], "request_id": request_id, "source": "api_error"}, owner_id=payload.user_id)
+            store.append_message(session_id, "assistant", "医学问答服务暂时不可用。", metadata={"status": "failed", "error": str(exc)[:1000], "request_id": request_id, "source": "api_error"}, owner_id=owner_id)
             yield emit("error", {"message": error_message, "request_id": request_id, "retryable": getattr(exc, "medix_non_retryable", False) is False})
         finally:
             if not runner_task.done():
@@ -356,7 +372,8 @@ async def chat_stream(payload: ChatRequest, request: Request) -> StreamingRespon
 @app.get("/api/v1/sessions/{session_id}", response_model=SessionResponse)
 async def get_session(session_id: str, request: Request) -> SessionResponse:
     state = _state(request)
-    messages = state["store"].get_messages(session_id)
+    owner_id = resolve_owner(request)
+    messages = state["store"].get_messages(session_id, owner_id=owner_id)
     if messages is None:
         raise HTTPException(status_code=404, detail="session not found")
     return SessionResponse(
@@ -366,21 +383,22 @@ async def get_session(session_id: str, request: Request) -> SessionResponse:
 
 
 @app.get("/api/v1/memories")
-async def list_memories(user_id: str = "anonymous", include_deleted: bool = False, request: Request = None) -> list[dict[str, Any]]:
+async def list_memories(include_deleted: bool = False, request: Request = None) -> list[dict[str, Any]]:
     """List memories within one user scope; project/agent scopes are intentionally not used yet."""
     store = _state(request)["store"]
-    return store.list_memories(user_id, status=None if include_deleted else "active")
+    owner_id = resolve_owner(request)
+    return store.list_memories(owner_id, status=None if include_deleted else "active")
 
 
 @app.post("/api/v1/memories")
 async def create_memory(request: Request) -> dict[str, Any]:
     payload = await request.json()
-    user_id = str(payload.get("user_id") or "anonymous")
+    owner_id = resolve_owner(request, fallback=str(payload.get("user_id") or "anonymous"))
     content = str(payload.get("content") or "").strip()
     if not content:
         raise HTTPException(status_code=400, detail="content is required")
     return _state(request)["store"].add_memory(
-        user_id=user_id,
+        user_id=owner_id,
         content=content,
         memory_type=str(payload.get("memory_type") or "fact"),
         source_session_id=str(payload.get("source_session_id") or ""),
@@ -392,26 +410,29 @@ async def create_memory(request: Request) -> dict[str, Any]:
 
 
 @app.patch("/api/v1/memories/{memory_id}")
-async def update_memory(memory_id: int, request: Request, user_id: str = "anonymous") -> dict[str, Any]:
+async def update_memory(memory_id: int, request: Request) -> dict[str, Any]:
     payload = await request.json()
+    owner_id = resolve_owner(request, fallback=str(payload.get("user_id") or "anonymous"))
     if "metadata" in payload:
         payload["metadata_json"] = json.dumps(payload.pop("metadata") or {}, ensure_ascii=False)
-    memory = _state(request)["store"].update_memory(memory_id, user_id, **payload)
+    payload.pop("user_id", None)
+    memory = _state(request)["store"].update_memory(memory_id, owner_id, **payload)
     if not memory:
         raise HTTPException(status_code=404, detail="memory not found")
     return memory
 
 
 @app.delete("/api/v1/memories/{memory_id}")
-async def delete_memory(memory_id: int, user_id: str = "anonymous", request: Request = None) -> dict[str, Any]:
-    if not _state(request)["store"].delete_memory(memory_id, user_id):
+async def delete_memory(memory_id: int, request: Request) -> dict[str, Any]:
+    owner_id = resolve_owner(request)
+    if not _state(request)["store"].delete_memory(memory_id, owner_id):
         raise HTTPException(status_code=404, detail="memory not found")
     return {"status": "deleted", "memory_id": memory_id}
 
 
 @app.get("/api/v1/sessions")
 async def list_sessions(request: Request) -> list[dict[str, Any]]:
-    return _state(request)["store"].list_sessions()
+    return _state(request)["store"].list_sessions(owner_id=resolve_owner(request))
 
 
 @app.patch("/api/v1/sessions/{session_id}")
@@ -421,7 +442,7 @@ async def rename_session(session_id: str, request: Request) -> dict[str, Any]:
     if not title:
         raise HTTPException(status_code=422, detail="title is required")
     store = _state(request)["store"]
-    if not store.rename_session(session_id, title):
+    if not store.rename_session(session_id, title, owner_id=resolve_owner(request)):
         raise HTTPException(status_code=404, detail="session not found")
     return {"id": session_id, "title": title[:80]}
 
@@ -429,14 +450,14 @@ async def rename_session(session_id: str, request: Request) -> dict[str, Any]:
 @app.delete("/api/v1/sessions/{session_id}")
 async def delete_session(session_id: str, request: Request) -> dict[str, Any]:
     store = _state(request)["store"]
-    if not store.delete_session(session_id):
+    if not store.delete_session(session_id, owner_id=resolve_owner(request)):
         raise HTTPException(status_code=404, detail="session not found")
     return {"status": "deleted", "session_id": session_id}
 
 
 @app.get("/api/v1/knowledge/documents")
 async def list_documents(request: Request, category: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
-    documents = _state(request)["store"].list_documents()
+    documents = _state(request)["store"].list_documents(owner_id=resolve_owner(request))
     if category:
         documents = [item for item in documents if item.get("category") == category]
     if status:
@@ -446,7 +467,7 @@ async def list_documents(request: Request, category: str | None = None, status: 
 
 @app.get("/api/v1/knowledge/documents/{document_id}")
 async def get_document(document_id: int, request: Request) -> dict[str, Any]:
-    document = _state(request)["store"].get_document(document_id)
+    document = _state(request)["store"].get_document(document_id, owner_id=resolve_owner(request))
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     return document
@@ -455,7 +476,8 @@ async def get_document(document_id: int, request: Request) -> dict[str, Any]:
 @app.patch("/api/v1/knowledge/documents/{document_id}")
 async def update_document_metadata(document_id: int, request: Request) -> dict[str, Any]:
     store = _state(request)["store"]
-    document = store.get_document(document_id)
+    owner_id = resolve_owner(request)
+    document = store.get_document(document_id, owner_id=owner_id)
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     payload = await request.json()
@@ -468,12 +490,12 @@ async def update_document_metadata(document_id: int, request: Request) -> dict[s
         changes["tags_json"] = json.dumps([str(tag)[:50] for tag in tags[:30]], ensure_ascii=False)
     if changes:
         store.update_document(document_id, **changes)
-    return store.get_document(document_id) or document
+    return store.get_document(document_id, owner_id=owner_id) or document
 
 
 @app.get("/api/v1/knowledge/documents/{document_id}/file")
 async def download_document(document_id: int, request: Request) -> FileResponse:
-    document = _state(request)["store"].get_document(document_id)
+    document = _state(request)["store"].get_document(document_id, owner_id=resolve_owner(request))
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     target = Path(document["path"]).resolve()
@@ -486,7 +508,7 @@ async def download_document(document_id: int, request: Request) -> FileResponse:
 @app.get("/api/v1/knowledge/documents/{document_id}/preview")
 async def preview_document(document_id: int, request: Request) -> FileResponse:
     """Serve the original file inline for browser-capable formats."""
-    document = _state(request)["store"].get_document(document_id)
+    document = _state(request)["store"].get_document(document_id, owner_id=resolve_owner(request))
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     target = Path(document["path"]).resolve()
@@ -499,7 +521,7 @@ async def preview_document(document_id: int, request: Request) -> FileResponse:
 @app.get("/api/v1/knowledge/documents/{document_id}/chunks")
 async def list_document_chunks(document_id: int, request: Request) -> list[dict[str, Any]]:
     store = _state(request)["store"]
-    if not store.get_document(document_id):
+    if not store.get_document(document_id, owner_id=resolve_owner(request)):
         raise HTTPException(status_code=404, detail="document not found")
     return store.list_chunks(document_id)
 
@@ -513,7 +535,7 @@ async def search_document_chunks(
     page_size: int = 20,
 ) -> dict[str, Any]:
     store = _state(request)["store"]
-    if not store.get_document(document_id):
+    if not store.get_document(document_id, owner_id=resolve_owner(request)):
         raise HTTPException(status_code=404, detail="document not found")
     return store.search_chunks(document_id, q, page, page_size)
 
@@ -521,7 +543,7 @@ async def search_document_chunks(
 @app.get("/api/v1/knowledge/documents/{document_id}/parsed")
 async def parsed_document_preview(document_id: int, request: Request) -> dict[str, Any]:
     store = _state(request)["store"]
-    document = store.get_document(document_id)
+    document = store.get_document(document_id, owner_id=resolve_owner(request))
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     return {
@@ -536,7 +558,7 @@ async def citation_detail(citation_id: str, request: Request, document_id: int |
     """Return the exact persisted chunk behind a citation when available."""
     store = _state(request)["store"]
     if document_id is not None:
-        document = store.get_document(document_id)
+        document = store.get_document(document_id, owner_id=resolve_owner(request))
         if not document:
             raise HTTPException(status_code=404, detail="document not found")
         chunks = store.list_chunks(document_id)
@@ -548,8 +570,11 @@ async def citation_detail(citation_id: str, request: Request, document_id: int |
 
 @app.get("/api/v1/knowledge/jobs/{job_id}")
 async def get_ingest_job(job_id: str, request: Request) -> dict[str, Any]:
-    job = _state(request)["store"].get_job(job_id)
+    store = _state(request)["store"]
+    job = store.get_job(job_id)
     if not job:
+        raise HTTPException(status_code=404, detail="ingest job not found")
+    if job.get("document_id") is not None and not store.get_document(int(job["document_id"]), owner_id=resolve_owner(request)):
         raise HTTPException(status_code=404, detail="ingest job not found")
     return job
 
@@ -557,21 +582,21 @@ async def get_ingest_job(job_id: str, request: Request) -> dict[str, Any]:
 @app.get("/api/v1/knowledge/documents/{document_id}/jobs")
 async def list_ingest_jobs(document_id: int, request: Request) -> list[dict[str, Any]]:
     store = _state(request)["store"]
-    if not store.get_document(document_id):
+    if not store.get_document(document_id, owner_id=resolve_owner(request)):
         raise HTTPException(status_code=404, detail="document not found")
     return store.list_jobs(document_id)
 
 
 @app.get("/api/v1/knowledge/stats")
 async def knowledge_stats(request: Request) -> dict[str, int]:
-    return _state(request)["store"].document_stats()
+    return _state(request)["store"].document_stats(owner_id=resolve_owner(request))
 
 
 @app.post("/api/v1/knowledge/documents/{document_id}/parse")
 async def parse_document_endpoint(document_id: int, request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
     """Queue parsing/chunking only; vector indexing is an explicit next step."""
     store = _state(request)["store"]
-    document = store.get_document(document_id)
+    document = store.get_document(document_id, owner_id=resolve_owner(request))
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     if document["status"] in {"processing", "indexing"}:
@@ -592,7 +617,7 @@ async def prepare_document(document_id: int, request: Request, background_tasks:
 async def reparse_document(document_id: int, request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
     """Rebuild parsed chunks while keeping the previous chunks until success."""
     store = _state(request)["store"]
-    document = store.get_document(document_id)
+    document = store.get_document(document_id, owner_id=resolve_owner(request))
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     if document["status"] in {"processing", "indexing"}:
@@ -606,7 +631,7 @@ async def reparse_document(document_id: int, request: Request, background_tasks:
 @app.post("/api/v1/knowledge/documents/{document_id}/index")
 async def index_document(document_id: int, request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
     store = _state(request)["store"]
-    document = store.get_document(document_id)
+    document = store.get_document(document_id, owner_id=resolve_owner(request))
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     chunks = store.list_chunks(document_id)
@@ -626,7 +651,7 @@ async def reindex_document(document_id: int, request: Request, background_tasks:
 @app.post("/api/v1/knowledge/documents/{document_id}/retry")
 async def retry_document(document_id: int, request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
     store = _state(request)["store"]
-    document = store.get_document(document_id)
+    document = store.get_document(document_id, owner_id=resolve_owner(request))
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     if document["status"] in {"processing", "indexing"}:
@@ -769,7 +794,7 @@ def _run_index_document_job(store: SQLiteStore, document_id: int, job_id: str) -
 async def delete_document_endpoint(document_id: int, request: Request) -> dict[str, Any]:
     """Delete original file, persisted chunks/jobs and matching Milvus vectors."""
     store = _state(request)["store"]
-    document = store.get_document(document_id)
+    document = store.get_document(document_id, owner_id=resolve_owner(request))
     if not document:
         raise HTTPException(status_code=404, detail="document not found")
     if document["status"] in {"processing", "indexing"}:
@@ -784,7 +809,7 @@ async def delete_document_endpoint(document_id: int, request: Request) -> dict[s
     upload_root = (PROJECT_ROOT / "data" / "uploads").resolve()
     if target.is_file() and upload_root in target.parents:
         target.unlink()
-    store.delete_document(document_id)
+    store.delete_document(document_id, owner_id=resolve_owner(request))
     return {"status": "deleted", "document_id": document_id}
 
 
@@ -820,11 +845,12 @@ async def upload_document(request: Request, file: UploadFile = File(...), catego
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="上传文件为空")
     store = _state(request)["store"]
+    owner_id = resolve_owner(request)
     existing = store.find_document_by_sha256(digest.hexdigest())
-    if existing:
+    if existing and str(existing.get("owner_id") or "") in {"", owner_id}:
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=409, detail={"message": "相同文件已经存在", "document": existing})
-    document = store.add_document(file.filename or safe_name, str(target), "uploaded", category=category, source_type=source_type, authority_level=authority_level, mime_type=file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream", size_bytes=size, sha256=digest.hexdigest())
+    document = store.add_document(file.filename or safe_name, str(target), "uploaded", owner_id=owner_id, category=category, source_type=source_type, authority_level=authority_level, mime_type=file.content_type or mimetypes.guess_type(file.filename or "")[0] or "application/octet-stream", size_bytes=size, sha256=digest.hexdigest())
     return {"status": "uploaded", "document": document, "message": "文件已进入待整理队列"}
 
 

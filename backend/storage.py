@@ -54,7 +54,8 @@ class SQLiteStore:
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
             CREATE TABLE IF NOT EXISTS documents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT NOT NULL,
-                path TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'uploaded',
+                path TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'uploaded',
                 category TEXT NOT NULL DEFAULT 'unclassified', tags_json TEXT NOT NULL DEFAULT '[]',
                 source_type TEXT NOT NULL DEFAULT 'internal', authority_level TEXT NOT NULL DEFAULT 'unknown', mime_type TEXT NOT NULL DEFAULT '',
                 source_url TEXT NOT NULL DEFAULT '', publisher TEXT NOT NULL DEFAULT '', license TEXT NOT NULL DEFAULT '',
@@ -112,6 +113,7 @@ class SQLiteStore:
                 db.execute("ALTER TABLE sessions ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'anonymous'")
             columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
             migrations = {
+                "owner_id": "TEXT NOT NULL DEFAULT ''",
                 "category": "TEXT NOT NULL DEFAULT 'unclassified'", "tags_json": "TEXT NOT NULL DEFAULT '[]'",
                 "source_type": "TEXT NOT NULL DEFAULT 'internal'", "authority_level": "TEXT NOT NULL DEFAULT 'unknown'", "mime_type": "TEXT NOT NULL DEFAULT ''",
                 "source_url": "TEXT NOT NULL DEFAULT ''", "publisher": "TEXT NOT NULL DEFAULT ''", "license": "TEXT NOT NULL DEFAULT ''",
@@ -131,8 +133,16 @@ class SQLiteStore:
     def ensure_session(self, session_id: str, title: str = "新会话", owner_id: str = "anonymous") -> None:
         now = self._now()
         with self._lock, self._connect() as db:
+            existing = db.execute("SELECT owner_id FROM sessions WHERE id=?", (session_id,)).fetchone()
+            if existing is not None and existing["owner_id"] != owner_id:
+                raise PermissionError("session owner mismatch")
             db.execute("INSERT OR IGNORE INTO sessions(id,title,owner_id,created_at,updated_at) VALUES(?,?,?,?,?)", (session_id, title, owner_id, now, now))
             db.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, session_id))
+
+    def get_session_owner(self, session_id: str) -> Optional[str]:
+        with self._connect() as db:
+            row = db.execute("SELECT owner_id FROM sessions WHERE id=?", (session_id,)).fetchone()
+            return str(row["owner_id"]) if row else None
 
     def append_message(self, session_id: str, role: str, content: str, metadata: Optional[Dict[str, Any]] = None, owner_id: str = "anonymous") -> None:
         self.ensure_session(session_id, content[:30] if role == "user" else "新会话", owner_id=owner_id)
@@ -267,28 +277,64 @@ class SQLiteStore:
             )
             return cursor.rowcount > 0
 
-    def get_messages(self, session_id: str) -> Optional[List[Dict[str, Any]]]:
+    def first_admin(self) -> Optional[Dict[str, Any]]:
         with self._connect() as db:
-            if db.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
+            row = db.execute(
+                "SELECT * FROM users WHERE role='admin' AND disabled=0 ORDER BY created_at, id LIMIT 1"
+            ).fetchone()
+            return self._user_dict(row)
+
+    def claim_anonymous_data(self, owner_id: str) -> Dict[str, int]:
+        """Move pre-auth sessions and memories to the bootstrap administrator."""
+        with self._lock, self._connect() as db:
+            sessions = db.execute(
+                "UPDATE sessions SET owner_id=? WHERE owner_id='anonymous'", (str(owner_id),)
+            ).rowcount
+            memories = db.execute(
+                "UPDATE memories SET user_id=? WHERE user_id='anonymous'", (str(owner_id),)
+            ).rowcount
+            return {"sessions": sessions, "memories": memories}
+
+    def get_messages(self, session_id: str, owner_id: Optional[str] = None) -> Optional[List[Dict[str, Any]]]:
+        session_filter, params = "SELECT owner_id FROM sessions WHERE id=?", [session_id]
+        with self._connect() as db:
+            session = db.execute(session_filter, params).fetchone()
+            if session is None:
+                return None
+            if owner_id is not None and str(session["owner_id"]) != str(owner_id):
                 return None
             rows = db.execute("SELECT role,content,metadata_json,created_at FROM messages WHERE session_id=? ORDER BY id", (session_id,)).fetchall()
             return [{"role": row["role"], "content": row["content"], "metadata": json.loads(row["metadata_json"] or "{}"), "created_at": row["created_at"]} for row in rows]
 
-    def list_sessions(self) -> List[Dict[str, Any]]:
+    def list_sessions(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        query, params = "SELECT id,title,created_at,updated_at FROM sessions", []
+        if owner_id is not None:
+            query += " WHERE owner_id=?"
+            params.append(str(owner_id))
+        query += " ORDER BY updated_at DESC"
         with self._connect() as db:
-            return [dict(row) for row in db.execute("SELECT id,title,created_at,updated_at FROM sessions ORDER BY updated_at DESC")]
+            return [dict(row) for row in db.execute(query, params)]
 
-    def rename_session(self, session_id: str, title: str) -> bool:
+    def rename_session(self, session_id: str, title: str, owner_id: Optional[str] = None) -> bool:
         title = title.strip()[:80]
         if not title:
             return False
+        query = "UPDATE sessions SET title=?,updated_at=? WHERE id=?"
+        params: List[Any] = [title, self._now(), session_id]
+        if owner_id is not None:
+            query += " AND owner_id=?"
+            params.append(str(owner_id))
         with self._lock, self._connect() as db:
-            cursor = db.execute("UPDATE sessions SET title=?,updated_at=? WHERE id=?", (title, self._now(), session_id))
+            cursor = db.execute(query, params)
             return cursor.rowcount > 0
 
-    def delete_session(self, session_id: str) -> bool:
+    def delete_session(self, session_id: str, owner_id: Optional[str] = None) -> bool:
+        access, params = "SELECT 1 FROM sessions WHERE id=?", [session_id]
+        if owner_id is not None:
+            access += " AND owner_id=?"
+            params.append(str(owner_id))
         with self._lock, self._connect() as db:
-            if db.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
+            if db.execute(access, params).fetchone() is None:
                 return False
             db.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
             db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
@@ -297,7 +343,7 @@ class SQLiteStore:
     def add_document(self, filename: str, path: str, status: str = "uploaded", **metadata: Any) -> Dict[str, Any]:
         now = self._now()
         values = (
-            filename, path, status, metadata.get("category", "unclassified"),
+            filename, path, str(metadata.get("owner_id") or ""), status, metadata.get("category", "unclassified"),
             json.dumps(metadata.get("tags", []), ensure_ascii=False),
             metadata.get("source_type", "internal"), metadata.get("authority_level", "unknown"),
             metadata.get("mime_type", ""), metadata.get("source_url", ""), metadata.get("publisher", ""),
@@ -307,20 +353,30 @@ class SQLiteStore:
         )
         with self._lock, self._connect() as db:
             cursor = db.execute(
-                "INSERT INTO documents(filename,path,status,category,tags_json,source_type,authority_level,mime_type,source_url,publisher,license,external_id,corpus_id,language,published_at,size_bytes,sha256,created_at,updated_at,current_stage) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO documents(filename,path,owner_id,status,category,tags_json,source_type,authority_level,mime_type,source_url,publisher,license,external_id,corpus_id,language,published_at,size_bytes,sha256,created_at,updated_at,current_stage) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 values,
             )
             row = db.execute("SELECT * FROM documents WHERE id=?", (cursor.lastrowid,)).fetchone()
             return self._document_dict(row)
 
-    def get_document(self, document_id: int) -> Optional[Dict[str, Any]]:
+    def get_document(self, document_id: int, owner_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Fetch a document; owner_id=None keeps the admin/internal view."""
+        query, params = "SELECT * FROM documents WHERE id=?", [document_id]
+        if owner_id is not None:
+            query += " AND (owner_id='' OR owner_id=?)"
+            params.append(str(owner_id))
         with self._connect() as db:
-            row = db.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone()
+            row = db.execute(query, params).fetchone()
             return self._document_dict(row) if row else None
 
-    def list_documents(self) -> List[Dict[str, Any]]:
+    def list_documents(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        query, params = "SELECT * FROM documents", []
+        if owner_id is not None:
+            query += " WHERE owner_id='' OR owner_id=?"
+            params.append(str(owner_id))
+        query += " ORDER BY id DESC"
         with self._connect() as db:
-            return [self._document_dict(row) for row in db.execute("SELECT * FROM documents ORDER BY id DESC")]
+            return [self._document_dict(row) for row in db.execute(query, params)]
 
     def find_document_by_sha256(self, sha256: str) -> Optional[Dict[str, Any]]:
         if not sha256:
@@ -428,18 +484,28 @@ class SQLiteStore:
             "pages": max(1, (total + page_size - 1) // page_size),
         }
 
-    def delete_document(self, document_id: int) -> bool:
+    def delete_document(self, document_id: int, owner_id: Optional[str] = None) -> bool:
+        access = "SELECT 1 FROM documents WHERE id=?"
+        params: List[Any] = [document_id]
+        if owner_id is not None:
+            access += " AND (owner_id='' OR owner_id=?)"
+            params.append(str(owner_id))
         with self._lock, self._connect() as db:
-            if db.execute("SELECT 1 FROM documents WHERE id=?", (document_id,)).fetchone() is None:
+            if db.execute(access, params).fetchone() is None:
                 return False
             db.execute("DELETE FROM document_chunks WHERE document_id=?", (document_id,))
             db.execute("DELETE FROM ingest_jobs WHERE document_id=?", (document_id,))
             db.execute("DELETE FROM documents WHERE id=?", (document_id,))
             return True
 
-    def document_stats(self) -> Dict[str, int]:
+    def document_stats(self, owner_id: Optional[str] = None) -> Dict[str, int]:
+        query, params = "SELECT status,COUNT(*) AS count FROM documents", []
+        if owner_id is not None:
+            query += " WHERE owner_id='' OR owner_id=?"
+            params.append(str(owner_id))
+        query += " GROUP BY status"
         with self._connect() as db:
-            stats = {str(row["status"]): int(row["count"]) for row in db.execute("SELECT status,COUNT(*) AS count FROM documents GROUP BY status")}
+            stats = {str(row["status"]): int(row["count"]) for row in db.execute(query, params)}
             stats["total"] = sum(stats.values())
             return stats
 

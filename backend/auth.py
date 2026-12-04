@@ -249,6 +249,38 @@ def require_admin(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str,
     return user
 
 
+def auth_required() -> bool:
+    """Data endpoints require a login once MEDIX_REQUIRE_AUTH is enabled."""
+    return str(os.getenv("MEDIX_REQUIRE_AUTH", "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def resolve_owner(request: Request, fallback: str = "anonymous") -> str:
+    """Return the authenticated user id, or the legacy anonymous scope.
+
+    During the incremental auth rollout the frontend may still run without a
+    token; MEDIX_REQUIRE_AUTH=true turns that fallback into a hard 401.
+    """
+    authorization = str(request.headers.get("authorization") or "")
+    if authorization.lower().startswith("bearer "):
+        try:
+            payload = decode_access_token(authorization[7:].strip())
+        except (ValueError, json.JSONDecodeError):
+            raise HTTPException(
+                status_code=401, detail="访问令牌无效或已过期", headers={"WWW-Authenticate": "Bearer"}
+            ) from None
+        user = _store(request).get_user_by_id(str(payload["sub"]))
+        if not user or user.get("disabled"):
+            raise HTTPException(
+                status_code=401, detail="账号不存在或已停用", headers={"WWW-Authenticate": "Bearer"}
+            )
+        return str(user["id"])
+    if auth_required():
+        raise HTTPException(
+            status_code=401, detail="请先登录", headers={"WWW-Authenticate": "Bearer"}
+        )
+    return str(fallback or "anonymous")
+
+
 @router.post("/register")
 async def register(payload: RegisterRequest, request: Request) -> Dict[str, Any]:
     username = payload.username.strip()

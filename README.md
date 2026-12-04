@@ -79,6 +79,7 @@ MediX 是一个 Python、FastAPI 与 Vue 3 构建的医学 AI 应用。它将急
 ### 产品化 Web 工作台
 
 - 账号体系：用户名+密码注册登录、PBKDF2 哈希、JWT、管理员重置密码与登录失败限流。
+- 数据归属：会话、记忆、文档、分析与轨迹均按用户隔离，旧匿名数据在首次启动时迁移给管理员。
 - SSE 工作流状态、增量答案呈现、停止请求和 Markdown 渲染。
 - 会话创建、搜索、重命名、删除与历史回答证据回看。
 - 引用侧栏与来源详情弹窗；本地引用可定位到持久化 chunk，并打开原文件。
@@ -547,6 +548,7 @@ medix-agent-swarm/
 | `MEM0_API_KEY` | 否 | 空 | 未设置时关闭跨会话语义记忆 |
 | `MEDIX_JWT_SECRET` | 生产必需 | 空 | JWT 签名密钥；留空时开发环境生成 `data/.secrets/jwt_secret` |
 | `MEDIX_JWT_TTL_HOURS` | 否 | `168` | 登录令牌有效期（小时） |
+| `MEDIX_REQUIRE_AUTH` | 否 | `0` | 设为 `1` 后全部业务接口要求登录；前端登录页上线后开启 |
 | `MEDIX_DB_PATH` | 否 | `data/medix.db` | SQLite 文件路径 |
 | `MEDIX_REDIS_URL` | 否 | `redis://localhost:6379/0` | 预留 Redis 地址；当前主 API 尚未读取该变量 |
 | `MEDIX_CORS_ORIGINS` | 否 | 空（仅同源） | 逗号分隔的允许跨域来源；留空不启用 CORS |
