@@ -44,11 +44,21 @@ interface TaskStep {
   step_id?: string
   name?: string
   status?: string
-  input?: { plan_step?: string }
+  input?: { plan_step?: string; capability?: string; depends_on?: string[]; params?: Record<string, unknown> }
   output?: { answer?: string; citations?: number; tools?: number }
   error?: string
   started_at?: string
   finished_at?: string
+}
+
+interface PlanStep {
+  id: string
+  title: string
+  description: string
+  agent: string
+  capability: string
+  depends_on: string[]
+  params: Record<string, unknown>
 }
 
 interface Artifact {
@@ -94,14 +104,15 @@ const statusLabels: Record<string, string> = {
   queued: '排队中', running: '运行中', paused: '已暂停', completed: '已完成',
   failed: '失败', cancelled: '已取消', interrupted: '已中断',
 }
-const plan = [
-  { id: 'pico', title: '研究问题拆解', description: '明确研究框架、PICO 要素与检索策略', agent: 'Planner' },
-  { id: 'pubmed', title: '文献检索与获取', description: '检索 PubMed 摘要与文献元数据', agent: 'PubMed Agent' },
-  { id: 'kb', title: '知识库证据检索', description: '检索私有指南、教材与临床资料', agent: 'Knowledge Agent' },
-  { id: 'retrieval', title: '检索补全与证据整理', description: '自主补全证据缺口并整理检索发现', agent: 'Research Agent' },
-  { id: 'synthesis', title: '结果分析与证据综合', description: '综合疗效、安全性，执行证据门禁', agent: 'Evidence Agent' },
-  { id: 'delivery', title: '报告撰写与交付', description: '生成研究报告、证据表与引用文件', agent: 'Report Agent' },
-]
+const capabilityLabels: Record<string, string> = {
+  pico: 'Planner', pubmed: 'PubMed Agent', kb: 'Knowledge Agent',
+  retrieval: 'Research Agent', synthesis: 'Evidence Agent',
+}
+const capabilityDescriptions: Record<string, string> = {
+  pico: '明确研究问题、检索范围与策略', pubmed: '检索公开文献元数据与摘要',
+  kb: '检索私有指南、教材与临床资料', retrieval: '针对证据缺口执行补检索',
+  synthesis: '综合证据、核验引用并执行门禁',
+}
 const sourceLabels: Record<string, string> = {
   pubmed: 'PubMed', kb: '私有知识库', clinical_guideline: '临床指南', web: '网络来源',
   authoritative_web: '权威来源', medical_reference: '医学参考', drug_label: '药品说明书', textbook: '教材',
@@ -112,8 +123,61 @@ const eventLabels: Record<string, string> = {
   evidence_synthesis: '证据综合', evidence_gate: '证据门禁', synthesis: '研究结论生成',
   step_started: '开始执行步骤', step_finished: '步骤完成', task_completed: '任务完成',
   task_failed: '任务失败', user_note: '用户补充说明', task_cancelled: '任务取消',
+  plan_created: '生成初始计划', plan_updated: '研究计划已更新', plan_reviewed: '计划复核完成',
+  plan_fallback: '已切换默认流程', plan_update_skipped: '保留当前计划',
 }
 
+const planEvent = computed(() => [...props.events].reverse().find(event => event.type === 'plan_created' || event.type === 'plan_updated'))
+const plan = computed<PlanStep[]>(() => {
+  const raw = planEvent.value?.payload.steps
+  if (Array.isArray(raw)) {
+    const steps = raw.flatMap((item): PlanStep[] => {
+      if (typeof item === 'string') {
+        const capability = item
+        return [{
+          id: capability,
+          title: capabilityLabels[capability] || capability,
+          description: capabilityDescriptions[capability] || '根据研究问题动态执行',
+          agent: capabilityLabels[capability] || 'Research Agent',
+          capability,
+          depends_on: [],
+          params: {},
+        }]
+      }
+      if (!item || typeof item !== 'object') return []
+      const value = item as Record<string, unknown>
+      const id = String(value.id || '')
+      if (!id) return []
+      const capability = String(value.capability || '')
+      return [{
+        id,
+        title: String(value.task || value.title || id),
+        description: capabilityDescriptions[capability] || '根据研究问题动态执行',
+        agent: capabilityLabels[capability] || 'Research Agent',
+        capability,
+        depends_on: Array.isArray(value.depends_on) ? value.depends_on.map(String) : [],
+        params: value.params && typeof value.params === 'object' ? value.params as Record<string, unknown> : {},
+      }]
+    })
+    if (steps.length) return steps
+  }
+  return (props.task.steps || []).flatMap((step): PlanStep[] => {
+    const id = String(step.input?.plan_step || step.step_id || step.id)
+    const capability = String(step.input?.capability || step.step_id || '')
+    return [{
+      id,
+      title: step.name || id,
+      description: capabilityDescriptions[capability] || '已记录的研究步骤',
+      agent: capabilityLabels[capability] || 'Research Agent',
+      capability,
+      depends_on: step.input?.depends_on || [],
+      params: step.input?.params || {},
+    }]
+  })
+})
+const planRevision = computed(() => Number(planEvent.value?.payload.revision || 1))
+const planReason = computed(() => String(planEvent.value?.payload.reason || ''))
+const currentStep = computed(() => plan.value.find(item => stepStatus(item.id) === 'running'))
 const citations = computed(() => props.task.result?.citations || [])
 const artifacts = computed(() => (props.task.artifacts || []).filter(item => item.kind !== 'input'))
 const visibleSources = computed(() => showAllSources.value ? citations.value : citations.value.slice(0, 4))
@@ -122,20 +186,13 @@ const confidence = computed(() => {
   if (value == null) return null
   return `${Math.round(value <= 1 ? value * 100 : value)}%`
 })
-const progress = computed(() => Math.round(plan.filter(item => effectiveStatus(item.id) === 'completed').length / plan.length * 100))
+const progress = computed(() => plan.value.length ? Math.round(plan.value.filter(item => stepStatus(item.id) === 'completed').length / plan.value.length * 100) : 0)
 const toolPercent = computed(() => {
   const total = Number(props.task.budget_tools || 0)
   return total ? Math.min(100, Math.round(Number(props.task.used_tools || 0) / total * 100)) : 0
 })
 
 function effectiveStatus(id: string): string {
-  if (id === 'delivery') {
-    if (artifacts.value.length) return 'completed'
-    if (props.task.status === 'failed') return 'failed'
-    if (props.task.status === 'cancelled') return 'cancelled'
-    if (terminal.has(props.task.status)) return 'skipped'
-    return stepStatus(id) === 'pending' && stepStatus('synthesis') === 'completed' ? 'running' : stepStatus(id)
-  }
   return stepStatus(id)
 }
 
@@ -149,11 +206,12 @@ function stepStatus(id: string): string {
   if (row?.status === 'failed') return 'failed'
   if (row?.status === 'running') return 'running'
   if (props.task.status === 'cancelled') return 'cancelled'
+  if (props.task.status === 'completed' || props.task.status === 'failed') return 'skipped'
   return 'pending'
 }
 
 function statusText(status: string): string {
-  return ({ pending: '等待中', running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消', skipped: '未生成' } as Record<string, string>)[status] || status
+  return ({ pending: '等待中', running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消', skipped: '已跳过' } as Record<string, string>)[status] || status
 }
 
 function stepRow(id: string): TaskStep | undefined {
@@ -165,7 +223,7 @@ function stepEvent(id: string, type: string): TaskEvent | undefined {
 }
 
 function stageEvent(id: string): TaskEvent | undefined {
-  return props.events.find(event => event.type === 'stage' && event.payload.stage === id)
+  return props.events.find(event => event.type === 'stage' && (event.payload.plan_step === id || event.payload.stage === id))
 }
 
 function stepTime(id: string): string {
@@ -213,26 +271,32 @@ function safeUrl(value?: string): string {
   }
 }
 
-function queries(id: string): string[] {
-  const payload = stageEvent(id)?.payload || {}
-  const value = id === 'pico' ? payload.pubmed_queries : payload.queries
+function queries(step: PlanStep): string[] {
+  const payload = stageEvent(step.id)?.payload || {}
+  const value = step.capability === 'pico' ? payload.pubmed_queries || payload.queries : payload.queries
   return Array.isArray(value) ? value.map(String).filter(Boolean) : []
 }
 
-function stepSummary(id: string): string {
-  const row = stepRow(id)
-  const stage = stageEvent(id)?.payload || {}
-  if (id === 'pico') {
-    const population = String(stage.population || '')
-    const intervention = String(stage.intervention || '')
-    const outcome = String(stage.outcome || '')
-    return [population && `人群：${population}`, intervention && `干预：${intervention}`, outcome && `结局：${outcome}`].filter(Boolean).join(' · ') || row?.output?.answer || '正在解析研究问题与检索策略…'
+function stepSummary(step: PlanStep): string {
+  const status = stepStatus(step.id)
+  if (status === 'pending') return '等待前置步骤完成'
+  if (status === 'skipped') return '该步骤未执行，任务已结束或预算不足'
+  if (status === 'failed') return stepRow(step.id)?.error || '步骤执行失败'
+  const row = stepRow(step.id)
+  const stage = stageEvent(step.id)?.payload || {}
+  if (step.capability === 'pico') {
+    const parts = [
+      stage.population && `人群：${stage.population}`,
+      stage.intervention && `干预：${stage.intervention}`,
+      stage.outcome && `结局：${stage.outcome}`,
+    ].filter(Boolean)
+    return parts.join(' · ') || row?.output?.answer || '已明确研究问题与检索策略'
   }
-  if (id === 'pubmed') return stage.articles != null ? `已完成 PubMed 检索，获得 ${stage.articles} 篇候选文献` : row?.output?.answer || '正在检索 PubMed 文献…'
-  if (id === 'kb') return stage.documents != null ? `已完成私有知识库检索，获得 ${stage.documents} 条证据片段` : row?.output?.answer || '正在检索知识库证据…'
-  if (id === 'retrieval') return row?.output?.answer || (stage.tools != null ? `检索子 Agent 已调用 ${stage.tools} 次工具，整理 ${stage.articles || 0} 篇文献` : '检索子 Agent 正在补全证据缺口…')
-  if (id === 'synthesis') return row?.output?.answer || '正在综合证据并执行引用核验…'
-  return artifacts.value.length ? `已生成 ${artifacts.value.length} 份交付物` : '正在生成研究报告与证据文件…'
+  if (step.capability === 'pubmed') return stage.articles != null ? `PubMed 检索获得 ${stage.articles} 篇候选文献` : row?.output?.answer || '正在检索 PubMed 文献'
+  if (step.capability === 'kb') return stage.documents != null ? `知识库检索获得 ${stage.documents} 条证据片段` : row?.output?.answer || '正在检索知识库证据'
+  if (step.capability === 'retrieval') return row?.output?.answer || (stage.tools != null ? `补检索调用 ${stage.tools} 次工具，整理 ${stage.articles || 0} 篇文献` : '研究 Agent 正在补全证据缺口')
+  if (step.capability === 'synthesis') return stage.gate_status ? `证据门禁：${stage.gate_status} · ${stage.citations || 0} 条引用` : row?.output?.answer || '正在综合证据并执行引用核验'
+  return row?.output?.answer || 'Agent 正在执行该步骤'
 }
 
 function eventDetail(event: TaskEvent): string {
@@ -240,7 +304,13 @@ function eventDetail(event: TaskEvent): string {
   if (event.type === 'user_note') return String(payload.text || '')
   if (event.type === 'task_completed') return '研究任务与交付物已生成'
   if (event.type === 'task_failed' || event.type === 'step_failed') return String(payload.error || '执行失败')
-  if (payload.stage === 'pico') return queries('pico').join('；') || 'PICO 解析完成'
+  if (event.type === 'plan_created' || event.type === 'plan_updated') return `${String(payload.reason || '计划已生成')} · ${Array.isArray(payload.steps) ? payload.steps.length : 0} 个步骤`
+  if (event.type === 'plan_reviewed' || event.type === 'plan_update_skipped') return String(payload.reason || payload.message || '计划已复核')
+  if (event.type === 'plan_fallback') return String(payload.message || '动态规划失败，已使用默认流程')
+  if (payload.stage === 'pico') {
+    const step = plan.value.find(item => item.id === payload.plan_step)
+    return (step ? queries(step) : []).join('；') || 'PICO 解析完成'
+  }
   if (payload.stage === 'pubmed') return `${payload.articles || 0} 篇候选文献`
   if (payload.stage === 'kb') return `${payload.documents || 0} 条知识库证据`
   if (payload.stage === 'retrieval') return `${payload.tools || 0} 次工具调用 · ${payload.articles || 0} 篇文献`
@@ -295,11 +365,12 @@ async function sendNote(): Promise<void> {
 
     <div class="workbench-body">
       <aside class="plan-panel">
-        <div class="plan-heading"><h2>任务计划</h2><span>{{ plan.filter(item => effectiveStatus(item.id) === 'completed').length }}/{{ plan.length }} 已完成</span></div>
+        <div class="plan-heading"><h2>任务计划</h2><span>v{{ planRevision }} · {{ plan.filter(item => effectiveStatus(item.id) === 'completed').length }}/{{ plan.length }}</span></div>
+        <p v-if="planReason" class="plan-reason">{{ planReason }}</p>
         <div class="plan-meta">
-          <div><span>研究类型</span><b>循证研究</b></div>
+          <div><span>执行方式</span><b>动态 Agent</b></div>
           <div><span>检索范围</span><b>PubMed + 知识库</b></div>
-          <div><span>报告语言</span><b>中文</b></div>
+          <div><span>当前焦点</span><b>{{ currentStep?.title || '等待开始' }}</b></div>
         </div>
         <div class="budget-box">
           <div><span>工具预算</span><b>{{ task.used_tools || 0 }} / {{ task.budget_tools || 0 }}</b></div>
@@ -309,7 +380,7 @@ async function sendNote(): Promise<void> {
         <ol class="plan-list">
           <li v-for="(item, index) in plan" :key="item.id" :class="effectiveStatus(item.id)">
             <div class="plan-marker"><UiIcon v-if="effectiveStatus(item.id) === 'completed'" name="check" :size="12" /><i v-else-if="effectiveStatus(item.id) === 'running'" class="ui-spinner"></i><span v-else>{{ index + 1 }}</span></div>
-            <div><b>{{ item.title }}</b><p>{{ item.description }}</p><small v-if="effectiveStatus(item.id) === 'running'">正在执行</small></div>
+            <div><b>{{ item.title }}</b><p>{{ item.description }}</p><small>{{ item.agent }}<template v-if="effectiveStatus(item.id) === 'running'"> · 正在执行</template></small></div>
           </li>
         </ol>
         <div class="plan-footer"><UiIcon name="shield" :size="15" /><span>所有结论经过证据门禁与引用核验</span></div>
@@ -317,7 +388,7 @@ async function sendNote(): Promise<void> {
 
       <main class="process-panel">
         <div class="research-heading">
-          <div><div class="research-kicker">RESEARCH PROGRESS</div><h2>{{ task.title }}</h2><p>{{ task.input }}</p></div>
+          <div><div class="research-kicker">AGENT RESEARCH WORKSPACE</div><h2>{{ task.title }}</h2><p>{{ task.input }}</p></div>
           <div class="research-stats"><span><UiIcon name="bot" :size="14" />{{ task.result?.agents_involved?.length || '—' }} 个 Agents</span><span><UiIcon name="gantt" :size="14" />{{ task.used_tools || 0 }} 次工具调用</span><span><UiIcon name="activity" :size="14" />预算 {{ toolPercent }}%</span></div>
         </div>
 
@@ -329,21 +400,23 @@ async function sendNote(): Promise<void> {
         <div class="process-scroll">
           <template v-if="activeTab === 'process'">
             <p v-if="task.error" class="workbench-error">{{ task.error }}</p>
+            <div v-if="planRevision > 1" class="plan-update"><UiIcon name="sparkles" :size="15" /><div><b>计划已更新至 v{{ planRevision }}</b><span>{{ planReason }}</span></div></div>
             <div v-for="item in plan" :key="item.id" class="process-card" :class="effectiveStatus(item.id)">
               <div class="process-card-head">
                 <div class="process-icon"><UiIcon v-if="effectiveStatus(item.id) === 'completed'" name="checkCircle" :size="19" /><i v-else-if="effectiveStatus(item.id) === 'running'" class="ui-spinner"></i><UiIcon v-else name="fileText" :size="18" /></div>
                 <div class="process-card-title"><h3>{{ item.title }}</h3><span>{{ item.agent }} · {{ stepTime(item.id) }}<template v-if="duration(item.id)"> · {{ duration(item.id) }}</template></span></div>
                 <span class="step-state">{{ statusText(effectiveStatus(item.id)) }}</span>
               </div>
-              <p class="process-summary">{{ effectiveStatus(item.id) === 'pending' ? '等待前置步骤完成' : stepSummary(item.id) }}</p>
-              <details v-if="item.id === 'synthesis' && task.result?.answer" class="final-answer">
-                <summary>查看研究结论</summary>
-                <p>{{ task.result.answer }}</p>
-              </details>
-              <div v-if="queries(item.id).length" class="query-list"><span v-for="query in queries(item.id)" :key="query">{{ query }}</span></div>
-              <div v-if="item.id === 'retrieval' && effectiveStatus(item.id) === 'running'" class="tool-strip"><span><UiIcon name="search" :size="13" />PubMed</span><span><UiIcon name="library" :size="13" />临床指南</span><span><UiIcon name="book" :size="13" />知识库</span></div>
-              <div v-if="item.id === 'synthesis' && task.result?.evidence_gate" class="gate-strip" :class="task.result.evidence_gate.status"><UiIcon name="shield" :size="14" />证据门禁 {{ task.result.evidence_gate.status === 'passed' ? '通过' : task.result.evidence_gate.status === 'refused' ? '未通过' : '保守降级' }}<span>支持发现 {{ task.result.evidence_gate.supported_findings || 0 }} 条</span></div>
+              <p class="process-summary">{{ stepSummary(item) }}</p>
+              <div v-if="queries(item).length" class="query-list"><span v-for="query in queries(item)" :key="query">{{ query }}</span></div>
+              <div v-if="item.capability === 'retrieval' && effectiveStatus(item.id) === 'running'" class="tool-strip"><span><UiIcon name="search" :size="13" />PubMed</span><span><UiIcon name="library" :size="13" />临床指南</span><span><UiIcon name="book" :size="13" />知识库</span></div>
             </div>
+
+            <section v-if="task.result?.answer" class="final-report">
+              <div class="section-heading"><h3>研究结论</h3><span v-if="task.result.evidence_level">证据等级 {{ task.result.evidence_level }}</span></div>
+              <p>{{ task.result.answer }}</p>
+              <div v-if="task.result.evidence_gate" class="gate-strip" :class="task.result.evidence_gate.status"><UiIcon name="shield" :size="14" />证据门禁 {{ task.result.evidence_gate.status === 'passed' ? '通过' : task.result.evidence_gate.status === 'refused' ? '未通过' : '保守降级' }}<span>支持发现 {{ task.result.evidence_gate.supported_findings || 0 }} 条</span></div>
+            </section>
 
             <section class="timeline-card">
               <div class="section-heading"><h3>执行轨迹</h3><span>任务进度 {{ progress }}%</span></div>
@@ -430,6 +503,7 @@ async function sendNote(): Promise<void> {
 .plan-heading { display: flex; align-items: center; justify-content: space-between; }
 .plan-heading h2 { font-size: 14px; font-weight: 600; }
 .plan-heading span { color: var(--ink-3); font-size: 10px; }
+.plan-reason { margin-top: 10px; padding: 9px 10px; border-left: 2px solid var(--accent); background: var(--accent-tint); color: var(--ink-2); font-size: 9px; line-height: 1.65; }
 .plan-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 10px; margin-top: 19px; padding: 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--inset); }
 .plan-meta div { display: flex; flex-direction: column; gap: 4px; }
 .plan-meta div:last-child { grid-column: 1 / -1; }
@@ -467,6 +541,9 @@ async function sendNote(): Promise<void> {
 .workbench-tabs button.active::after { content: ''; position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--ink); }
 .workbench-tabs button span { padding: 1px 5px; border-radius: 4px; background: var(--hover-2); color: var(--ink-3); font-size: 9px; }
 .process-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 26px 24px; }
+.plan-update { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 12px; padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line)); border-radius: 9px; background: var(--accent-tint); color: var(--accent-ink); }
+.plan-update b { display: block; font-size: 10px; font-weight: 600; }
+.plan-update span { display: block; margin-top: 3px; color: var(--ink-2); font-size: 9px; line-height: 1.6; }
 .process-card { margin-bottom: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
 .process-card.running { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
 .process-card.pending { background: transparent; box-shadow: none; }
@@ -483,9 +560,8 @@ async function sendNote(): Promise<void> {
 .failed .step-state { color: var(--red); }
 .process-summary { margin-top: 12px; color: var(--ink-2); font-size: 11px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pending .process-summary { color: var(--ink-3); }
-.final-answer { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--inset); }
-.final-answer summary { color: var(--accent-ink); font-size: 10px; cursor: pointer; }
-.final-answer p { margin-top: 10px; color: var(--ink-2); font-size: 11px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
+.final-report { margin-top: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
+.final-report > p { margin-top: 13px; color: var(--ink-2); font-size: 12px; line-height: 1.95; white-space: pre-wrap; overflow-wrap: anywhere; }
 .query-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
 .query-list span { max-width: 100%; padding: 5px 8px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 6px; background: var(--inset); color: var(--ink-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; line-height: 1.5; }
 .tool-strip { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }

@@ -18,7 +18,7 @@ const router = useRouter()
 const primaryNav: NavItem[] = [
   { id: 'home', label: '首页', icon: 'home', to: '/' },
   { id: 'chat', label: '智能咨询', icon: 'chat', to: '/chat' },
-  { id: 'research', label: '深度研究', icon: 'search', to: '/research/new' },
+  { id: 'research', label: '深度研究', icon: 'search', to: '/research' },
   { id: 'archives', label: '医疗档案分析', icon: 'folder', to: '/archives' },
   { id: 'analysis', label: '科研数据分析', icon: 'chart', to: '/analysis' },
   { id: 'tasks', label: '任务中心', icon: 'gantt', to: '/tasks' },
@@ -48,7 +48,7 @@ const pageLabel = computed(() => String(route.meta.label || navItems.find(item =
 
 function isActive(item: NavItem): boolean {
   if (item.to === '/') return route.path === '/'
-  if (item.id === 'research') return route.path.startsWith('/research/')
+  if (item.id === 'research') return route.path === '/research' || route.path.startsWith('/research/')
   return route.path === item.to || route.path.startsWith(`${item.to}/`)
 }
 

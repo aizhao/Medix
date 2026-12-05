@@ -218,7 +218,7 @@ onUnmounted(() => {
           <div class="section-heading"><h2>快速开始</h2><button @click="router.push('/tasks')">更多功能 <UiIcon name="right" :size="13" /></button></div>
           <div class="quick-grid">
             <button class="quick-card" @click="fillQuestion('请解答这个临床问题')"><span class="quick-icon blue"><UiIcon name="chat" :size="22" /></span><span class="quick-copy"><b>智能咨询</b><small>快速获取专业医疗解答<br>与临床建议</small></span><UiIcon class="quick-arrow" name="right" :size="16" /></button>
-            <button class="quick-card" @click="router.push('/research/new')"><span class="quick-icon green"><UiIcon name="search" :size="22" /></span><span class="quick-copy"><b>深度研究</b><small>系统性文献检索、证据<br>整合与研究分析</small></span><UiIcon class="quick-arrow" name="right" :size="16" /></button>
+            <button class="quick-card" @click="router.push('/research')"><span class="quick-icon green"><UiIcon name="search" :size="22" /></span><span class="quick-copy"><b>深度研究</b><small>系统性文献检索、证据<br>整合与研究分析</small></span><UiIcon class="quick-arrow" name="right" :size="16" /></button>
             <button class="quick-card" @click="router.push('/archives')"><span class="quick-icon orange"><UiIcon name="folder" :size="22" /></span><span class="quick-copy"><b>档案分析</b><small>解析病历、体检报告等<br>医疗档案</small></span><UiIcon class="quick-arrow" name="right" :size="16" /></button>
             <button class="quick-card" @click="router.push('/analysis')"><span class="quick-icon purple"><UiIcon name="chart" :size="22" /></span><span class="quick-copy"><b>数据分析</b><small>临床或科研数据的<br>统计分析与可视化</small></span><UiIcon class="quick-arrow" name="right" :size="16" /></button>
           </div>

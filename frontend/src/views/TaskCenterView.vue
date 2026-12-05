@@ -2,7 +2,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, apiFetch } from '../api/client'
-import ResearchWorkbench, { type ResearchTask } from '../components/ResearchWorkbench.vue'
 
 interface Artifact {
   id: string
@@ -29,8 +28,19 @@ interface TaskResult {
   warnings?: string[]
 }
 
-interface Task extends ResearchTask {
-  result?: TaskResult & NonNullable<ResearchTask['result']>
+interface Task {
+  id: string
+  title: string
+  mode: string
+  status: string
+  input?: string
+  created_at?: string
+  updated_at?: string
+  used_tools?: number
+  error?: string
+  result?: TaskResult
+  steps?: Array<{ id: string; step_id?: string; name?: string; status?: string }>
+  artifacts?: Artifact[]
 }
 
 const route = useRoute()
@@ -88,16 +98,27 @@ async function loadTasks(): Promise<void> {
 }
 
 async function openTask(task: Task): Promise<void> {
+  if (task.mode === 'research') {
+    await router.push(`/research/${task.id}`)
+    return
+  }
   selected.value = task
   events.value = []
-  if (String(route.params.taskId || '') !== String(task.id)) router.replace(task.mode === 'research' ? `/research/${task.id}` : `/tasks/${task.id}`)
+  if (String(route.params.taskId || '') !== String(task.id)) router.replace(`/tasks/${task.id}`)
   await loadTaskDetail(task.id)
 }
 
 async function loadTaskDetail(taskId: string): Promise<void> {
   detailLoading.value = true
   try {
-    selected.value = await api<Task>(`/api/v1/tasks/${taskId}`)
+    const task = await api<Task>(`/api/v1/tasks/${taskId}`)
+    if (task.mode === 'research') {
+      selected.value = null
+      events.value = []
+      await router.replace(`/research/${task.id}`)
+      return
+    }
+    selected.value = task
     events.value = await api<TaskEvent[]>(`/api/v1/tasks/${taskId}/events?after_seq=0`)
   } catch (cause) {
     error.value = (cause as Error).message
@@ -118,7 +139,7 @@ async function loadFromRoute(): Promise<void> {
 }
 
 function closeDetail(): void {
-  const destination = selected.value?.mode === 'research' ? '/research/new' : '/tasks'
+  const destination = '/tasks'
   selected.value = null
   events.value = []
   if (route.params.taskId) router.replace(destination)
@@ -183,21 +204,7 @@ watch(() => route.params.taskId, loadFromRoute)
 </script>
 
 <template>
-  <ResearchWorkbench
-    v-if="selected?.mode === 'research'"
-    :task="selected"
-    :events="events"
-    :loading="detailLoading"
-    :busy="busy"
-    :downloading="downloading"
-    @close="closeDetail"
-    @refresh="refreshSelected"
-    @action="act"
-    @download="downloadArtifact"
-  >
-    <p v-if="error" class="workbench-error" role="alert">{{ error }}</p>
-  </ResearchWorkbench>
-  <div v-else class="task-page">
+  <div class="task-page">
     <header class="task-topbar">
       <div class="task-title"><h1>任务中心</h1><span>{{ runningCount }} 个进行中 · 共 {{ tasks.length }} 个</span></div>
       <button class="refresh-btn" :disabled="loading" @click="loadTasks">刷新</button>
