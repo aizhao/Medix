@@ -106,7 +106,7 @@ async function dispatch(): Promise<void> {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: text, mode: effectiveMode.value, collection_id: collectionId.value || undefined }),
     })
-    router.push(`/tasks/${task.id}`)
+    router.push(effectiveMode.value === 'research' ? `/research/${task.id}` : `/tasks/${task.id}`)
   } catch (error) { notify((error as Error).message, 'error') } finally { submitting.value = false }
 }
 function chooseFile(): void { fileInput.value?.click() }
@@ -130,7 +130,7 @@ function onFileChange(event: Event): void {
   const file = (event.target as HTMLInputElement).files?.[0]
   if (file) void uploadFile(file)
 }
-function openTask(task: Task): void { router.push(`/tasks/${task.id}`) }
+function openTask(task: Task): void { router.push(task.mode === 'research' ? `/research/${task.id}` : `/tasks/${task.id}`) }
 function taskDescription(task: Task): string { return task.input || task.title }
 function modeLabel(mode: string): string {
   return ({ quick: '智能咨询', research: '深度研究', document: '档案分析', data: '数据分析', health: '健康评估' } as Record<string, string>)[mode] || mode

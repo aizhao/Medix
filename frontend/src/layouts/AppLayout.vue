@@ -48,6 +48,7 @@ const pageLabel = computed(() => String(route.meta.label || navItems.find(item =
 
 function isActive(item: NavItem): boolean {
   if (item.to === '/') return route.path === '/'
+  if (item.id === 'research') return route.path.startsWith('/research/')
   return route.path === item.to || route.path.startsWith(`${item.to}/`)
 }
 

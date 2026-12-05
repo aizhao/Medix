@@ -40,7 +40,7 @@ async function submit(): Promise<void> {
         collection_id: collectionId.value || undefined,
       }),
     })
-    router.push(`/tasks/${task.id}`)
+    router.push(`/research/${task.id}`)
   } catch (cause) {
     error.value = (cause as Error).message
   } finally {
@@ -87,7 +87,7 @@ onMounted(() => {
         </label>
         <p v-if="error" class="research-error" role="alert">{{ error }}</p>
         <div class="research-actions">
-          <span class="hint">提交后自动进入任务中心，可实时查看进度与下载交付物。</span>
+          <span class="hint">提交后自动进入深度研究工作台，可实时查看进度与下载交付物。</span>
           <button class="primary-button" type="submit" :disabled="!canSubmit">{{ submitting ? '正在提交…' : '发起研究' }}<UiIcon name="right" :size="16" /></button>
         </div>
       </form>

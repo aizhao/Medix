@@ -2,15 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, apiFetch } from '../api/client'
-
-interface TaskStep {
-  id: string
-  task_id?: string
-  step_id?: string
-  name?: string
-  status?: string
-  error?: string
-}
+import ResearchWorkbench, { type ResearchTask } from '../components/ResearchWorkbench.vue'
 
 interface Artifact {
   id: string
@@ -37,19 +29,8 @@ interface TaskResult {
   warnings?: string[]
 }
 
-interface Task {
-  id: string
-  title: string
-  mode: string
-  status: string
-  input?: string
-  created_at?: string
-  updated_at?: string
-  used_tools?: number
-  error?: string
-  result?: TaskResult
-  steps?: TaskStep[]
-  artifacts?: Artifact[]
+interface Task extends ResearchTask {
+  result?: TaskResult & NonNullable<ResearchTask['result']>
 }
 
 const route = useRoute()
@@ -109,7 +90,7 @@ async function loadTasks(): Promise<void> {
 async function openTask(task: Task): Promise<void> {
   selected.value = task
   events.value = []
-  if (String(route.params.taskId || '') !== String(task.id)) router.replace(`/tasks/${task.id}`)
+  if (String(route.params.taskId || '') !== String(task.id)) router.replace(task.mode === 'research' ? `/research/${task.id}` : `/tasks/${task.id}`)
   await loadTaskDetail(task.id)
 }
 
@@ -137,9 +118,10 @@ async function loadFromRoute(): Promise<void> {
 }
 
 function closeDetail(): void {
+  const destination = selected.value?.mode === 'research' ? '/research/new' : '/tasks'
   selected.value = null
   events.value = []
-  if (route.params.taskId) router.replace('/tasks')
+  if (route.params.taskId) router.replace(destination)
 }
 
 async function refreshSelected(): Promise<void> {
@@ -201,7 +183,21 @@ watch(() => route.params.taskId, loadFromRoute)
 </script>
 
 <template>
-  <div class="task-page">
+  <ResearchWorkbench
+    v-if="selected?.mode === 'research'"
+    :task="selected"
+    :events="events"
+    :loading="detailLoading"
+    :busy="busy"
+    :downloading="downloading"
+    @close="closeDetail"
+    @refresh="refreshSelected"
+    @action="act"
+    @download="downloadArtifact"
+  >
+    <p v-if="error" class="workbench-error" role="alert">{{ error }}</p>
+  </ResearchWorkbench>
+  <div v-else class="task-page">
     <header class="task-topbar">
       <div class="task-title"><h1>任务中心</h1><span>{{ runningCount }} 个进行中 · 共 {{ tasks.length }} 个</span></div>
       <button class="refresh-btn" :disabled="loading" @click="loadTasks">刷新</button>
