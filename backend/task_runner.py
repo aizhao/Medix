@@ -471,7 +471,7 @@ class TaskRunner:
             "degraded": bool(result.get("degraded")),
             "answer": str(result.get("answer") or ""),
             "citations": list(result.get("citations") or []),
-            "evidence_gate": result.get("evidence_gate"),
+            "evidence_assessment": result.get("evidence_assessment"),
             "evidence_trace": result.get("evidence_trace"),
             "evidence_level": result.get("evidence_level"),
             "confidence": result.get("confidence"),
@@ -534,17 +534,18 @@ class TaskRunner:
             "used_tools": used_tools,
             "budget": budget.snapshot(),
         }
-        for key in ("evidence_gate", "conflicts", "evidence_level", "confidence", "evidence_trace", "suggestions", "artifacts"):
+        for key in ("evidence_assessment", "conflicts", "evidence_level", "confidence", "evidence_trace", "suggestions", "artifacts"):
             if key in last:
                 result[key] = last[key]
         if str(task["mode"]) == "research" and not synthesis_success:
-            result.update({
-                "answer": "研究未完成证据综合与门禁，暂不输出最终医学结论。",
-                "citations": [],
-                "evidence_gate": {"status": "refused"},
-                "degraded": True,
-            })
-            result.setdefault("warnings", []).append("证据综合步骤未完成，已阻止未核验结论输出")
+            result["degraded"] = True
+            result["evidence_assessment"] = {
+                "status": "limited",
+                "review_findings": [],
+                "citation_coverage": 0.0,
+                "reasons": ["证据综合步骤未完成，当前保留已生成的部分内容，建议补充资料后复核"],
+            }
+            result.setdefault("warnings", []).append("证据综合步骤未完成，已保留部分生成内容")
         return result
 
     def _finish_failed(self, task: Dict[str, Any], error: str) -> None:

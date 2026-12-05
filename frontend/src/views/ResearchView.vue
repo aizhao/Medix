@@ -239,7 +239,7 @@ watch(() => route.params.taskId, loadFromRoute)
       <div class="research-hero">
         <div class="hero-mark"><UiIcon name="sparkles" :size="25" /></div>
         <h2>今天想深入研究什么？</h2>
-        <p>从一个问题开始。Planner 先拆解目标，检索 Agent 根据证据缺口调整计划，所有结论都经过引用核验与证据门禁。</p>
+        <p>从一个问题开始。Planner 先拆解目标，检索 Agent 根据证据缺口调整计划，所有结论保留引用核验与待核验标注。</p>
         <form class="research-composer" @submit.prevent="submit">
           <label class="question-field">
             <span class="sr-only">研究问题</span>
@@ -256,7 +256,7 @@ watch(() => route.params.taskId, loadFromRoute)
         <div class="suggestion-grid">
           <button v-for="item in suggestions" :key="item.title" @click="fillQuestion(item.text)"><span class="suggestion-icon"><UiIcon :name="item.icon" :size="18" /></span><span><b>{{ item.title }}</b><small>{{ item.text }}</small></span><UiIcon name="right" :size="14" /></button>
         </div>
-        <div class="safety-note"><UiIcon name="shield" :size="14" /><span>动态计划不改变安全边界：检索范围受权限隔离，证据不足时拒答，高风险结论需要权威来源支撑。</span></div>
+        <div class="safety-note"><UiIcon name="shield" :size="14" /><span>动态计划不改变安全边界：检索范围受权限隔离，证据用于增强生成，支持不足的内容会标注待核验，高风险决策仍需医生或药师复核。</span></div>
       </div>
 
       <section class="recent-section">

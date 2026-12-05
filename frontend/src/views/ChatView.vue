@@ -25,7 +25,8 @@ const messageList = ref(null)
 const followStream = ref(true)
 
 const currentSession = computed(() => sessions.currentId)
-const gateLabel = computed(() => ({ passed: '已通过校验', refused: '证据不足' })[trace.value.evidence_gate?.status] || (busy.value ? '核验中' : '等待证据'))
+const assessment = computed(() => trace.value.evidence_assessment || {})
+const assessmentLabel = computed(() => ({ supported: '证据支持', partial: '部分支持', limited: '待补充证据' })[assessment.value.status] || (busy.value ? '评估中' : '等待证据'))
 
 function notify(message, type = 'success') { emit('notify', { message, type }) }
 
@@ -154,7 +155,7 @@ async function sendMessage() {
           suggestions.value = data.suggestions || []
           trace.value = {
             ...(data.evidence_trace || {}),
-            evidence_gate: data.evidence_gate || data.evidence_trace?.evidence_gate,
+            evidence_assessment: data.evidence_assessment || data.evidence_trace?.evidence_assessment,
             evidence_level: data.evidence_level,
             confidence: data.confidence,
             warnings: data.warnings || [],
@@ -229,12 +230,16 @@ onMounted(() => {
     </div>
     <aside class="evidence-rail">
       <div class="rail-title"><span><UiIcon name="layers" :size="17" />证据与来源</span><span class="subtle-badge">{{ citations.length }}</span></div>
-      <div class="gate-state" :class="trace.evidence_gate?.status"><span class="chip-dot"></span>{{ gateLabel }}</div>
+      <div class="assessment-state" :class="assessment.status"><span class="chip-dot"></span>{{ assessmentLabel }}</div>
       <div v-if="Object.keys(trace).length" class="trace-card">
         <div class="trace-row"><span>检索候选</span><b>{{ trace.retrieved_count ?? '—' }}</b></div>
         <div class="trace-row"><span>知识缺口</span><b>{{ trace.missing_knowledge?.length || 0 }}</b></div>
         <div class="trace-row"><span>筛选来源</span><b>{{ trace.selected_ids?.length ?? '—' }}</b></div>
-        <details class="trace-details"><summary>查看处理详情</summary><div class="trace-row"><span>流程路由</span><b>{{ trace.route?.route || '—' }}</b></div><div class="trace-row"><span>生成背景</span><b>{{ trace.generated_count || 0 }}</b></div><p v-if="trace.kads_requirements?.length">{{ trace.kads_requirements.join('；') }}</p><p v-if="trace.evidence_gate?.reasons?.length">{{ trace.evidence_gate.reasons.join('；') }}</p></details>
+        <template v-if="assessment.status">
+          <div class="trace-row"><span>引用覆盖</span><b>{{ assessment.citation_coverage == null ? '—' : `${Math.round(assessment.citation_coverage * 100)}%` }}</b></div>
+          <div class="trace-row"><span>待核验内容</span><b>{{ assessment.review_findings?.length || 0 }} 条</b></div>
+        </template>
+        <details class="trace-details"><summary>查看处理详情</summary><div class="trace-row"><span>流程路由</span><b>{{ trace.route?.route || '—' }}</b></div><div class="trace-row"><span>生成背景</span><b>{{ trace.generated_count || 0 }}</b></div><p v-if="trace.kads_requirements?.length">{{ trace.kads_requirements.join('；') }}</p><p v-if="assessment.reasons?.length">{{ assessment.reasons.join('；') }}</p></details>
         <details v-if="trace.timings" class="trace-details" open><summary>耗时与用量</summary><div class="trace-row"><span>总耗时</span><b>{{ trace.timings.total_ms }} ms</b></div><div v-for="stage in trace.timings.stages || []" :key="stage.name + stage.ms" class="trace-row"><span>{{ stage.label || stage.name }}</span><b>{{ stage.ms }} ms</b></div><div v-if="trace.timings.usage?.calls" class="trace-row"><span>Token 用量</span><b>{{ trace.timings.usage.prompt_tokens }} + {{ trace.timings.usage.completion_tokens }}</b></div><div v-if="trace.timings.cost_usd != null" class="trace-row"><span>估算成本</span><b>${{ Number(trace.timings.cost_usd).toFixed(4) }}</b></div></details>
       </div>
       <div v-else class="evidence-placeholder"><div class="evidence-illustration"><UiIcon name="file" :size="30" /><UiIcon name="shield" :size="20" /></div><b>答案背后的依据</b><p>提问后，检索到的来源与核验结果会显示在这里。</p><div class="evidence-steps"><span>检索资料</span><UiIcon name="chevron" :size="12" /><span>核验依据</span><UiIcon name="chevron" :size="12" /><span>回答</span></div></div>

@@ -61,7 +61,7 @@ onMounted(() => {
       <div>
         <div class="welcome-label">DEEP RESEARCH</div>
         <h1>发起深度研究</h1>
-        <p>系统会拆解 PICO、并行检索 PubMed 与私有知识库，由检索子 Agent 自主迭代，最后经过证据门禁并生成交付物。</p>
+        <p>系统会拆解 PICO、并行检索 PubMed 与私有知识库，由检索子 Agent 自主迭代，最后评估证据支持并生成交付物。</p>
       </div>
       <button class="secondary-button" @click="router.push('/')"><UiIcon name="chevron" :size="15" class="flip" />返回首页</button>
     </header>
@@ -98,7 +98,7 @@ onMounted(() => {
           <li><b>PICO 拆解</b><span>明确人群、干预、对照与结局。</span></li>
           <li><b>并行检索</b><span>PubMed 元数据与摘要 + 私有知识库切片。</span></li>
           <li><b>自主迭代</b><span>检索子 Agent 在预算内补全证据缺口。</span></li>
-          <li><b>证据门禁</b><span>高危结论需权威来源支撑，否则降级或拒答。</span></li>
+          <li><b>证据评估</b><span>保留完整生成内容，标注引用覆盖与待核验项。</span></li>
           <li><b>交付物</b><span>报告、证据表、BibTeX、参考来源与轨迹。</span></li>
         </ol>
         <p class="research-note">仅检索公开元数据与摘要，不下载全文；所有结论保留可追溯引用。</p>

@@ -23,7 +23,7 @@ interface TaskResult {
   answer?: string
   evidence_level?: string
   confidence?: number
-  evidence_gate?: { status?: string; reasons?: string[] }
+  evidence_assessment?: { status?: string; reasons?: string[] }
   conflicts?: string[]
   warnings?: string[]
 }
@@ -76,7 +76,9 @@ const deliverables = computed(() => (selected.value?.artifacts || []).filter(ite
 
 function statusLabel(status: string): string { return statusLabels[status] || status }
 function statusKey(status: string): string { return statusTone[status] || 'muted' }
+const assessmentLabels: Record<string, string> = { supported: '支持', partial: '部分支持', limited: '待补充' }
 function modeLabel(mode: string): string { return modeLabels[mode] || mode }
+function assessmentLabel(status: string): string { return assessmentLabels[status] || status }
 function formatTime(value?: string): string {
   return value ? new Date(value).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'
 }
@@ -271,8 +273,8 @@ watch(() => route.params.taskId, loadFromRoute)
           <div class="result-chips">
             <span v-if="selected.result.evidence_level">证据等级 {{ selected.result.evidence_level }}</span>
             <span v-if="selected.result.confidence != null">置信度 {{ selected.result.confidence }}</span>
-            <span v-if="selected.result.evidence_gate?.status" :class="['gate', selected.result.evidence_gate.status]">
-              门禁 {{ selected.result.evidence_gate.status }}
+            <span v-if="selected.result.evidence_assessment?.status" :class="['assessment', selected.result.evidence_assessment.status]">
+              证据评估 {{ assessmentLabel(selected.result.evidence_assessment.status) }}
             </span>
           </div>
         </div>
@@ -356,9 +358,9 @@ watch(() => route.params.taskId, loadFromRoute)
 .detail-answer { white-space: pre-wrap; font-size: 13px; line-height: 1.6; color: #102d2a; max-height: 260px; overflow: auto; }
 .result-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .result-chips span { font-size: 11px; background: #eef1f0; border-radius: 999px; padding: 3px 10px; color: #37474a; }
-.result-chips .gate.passed { background: #e7f6ee; color: #1c7a52; }
-.result-chips .gate.refused { background: #fdecea; color: #b3261e; }
-.result-chips .gate.degraded { background: #fdf1e3; color: #a8641a; }
+.result-chips .assessment.supported { background: #e7f6ee; color: #1c7a52; }
+.result-chips .assessment.partial { background: #fdf1e3; color: #a8641a; }
+.result-chips .assessment.limited { background: #eef1f0; color: #616873; }
 .artifact-list, .step-list, .event-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .artifact-list button { display: flex; justify-content: space-between; gap: 10px; border: 1px solid #e2e8e5; background: #f8faf9; border-radius: 9px; padding: 9px 12px; font-size: 12px; cursor: pointer; text-align: left; }
 .artifact-name { color: #16624f; font-weight: 600; }

@@ -12,7 +12,7 @@ are LLM-driven. Steps:
 - ``pubmed`` / ``kb``: parallel seed retrieval (PubMed metadata+abstracts, KB);
 - ``retrieval``: fast-model ReAct subagent fills evidence gaps with tools;
 - ``synthesis``: EvidenceSynthesizer writes a structured report (conflicts
-  included), EvidenceGate verifies claim-level citations before release.
+  included), EvidenceAssessor marks citation support without blocking output.
 """
 from __future__ import annotations
 
@@ -33,9 +33,8 @@ from knowledge.research_evidence import (
     chunk_text,
     citations_from,
     compose_final_answer,
-    gate_summary,
 )
-from knowledge.trusted_qa import EvidenceGate
+from knowledge.trusted_qa import EvidenceAssessor
 
 RESEARCH_STEP_IDS = ("pico", "pubmed", "kb", "retrieval", "synthesis")
 RETRIEVAL_TOOL_WHITELIST = ["pubmed_search", "search_knowledge", "clinical_guideline"]
@@ -50,7 +49,7 @@ _RESEARCH_PLAN_PROMPT = """你是循证医学研究规划器。根据用户问�
 - pubmed：检索 PubMed 文献元数据与摘要；
 - kb：检索用户有权访问的私有知识库、指南与教材；
 - retrieval：调用研究子 Agent 在预算内补全证据缺口；
-- synthesis：综合证据、核验引用并执行证据门禁，必须最后一步且仅一个。
+- synthesis：综合证据、评估引用支持并生成结论，必须最后一步且仅一个。
 
 输出格式：
 {{
@@ -191,7 +190,7 @@ class ResearchTemplate:
         retrieval_iterations: int = 3,
         retrieval_agent_factory: Optional[Any] = None,
         synthesizer: Optional[Any] = None,
-        evidence_gate: Optional[Any] = None,
+        evidence_assessor: Optional[Any] = None,
         model_config: Optional[Dict[str, Any]] = None,
     ):
         self.model_config = model_config
@@ -206,7 +205,7 @@ class ResearchTemplate:
         self.retrieval_iterations = max(1, int(retrieval_iterations))
         self.retrieval_agent_factory = retrieval_agent_factory
         self.synthesizer = synthesizer or EvidenceSynthesizer(llm_client=self.strong_llm)
-        self.gate = evidence_gate or EvidenceGate(self.strong_llm)
+        self.assessor = evidence_assessor or EvidenceAssessor(self.strong_llm)
 
     # ---- plan -----------------------------------------------------------
     def build_plan(self, task: Dict[str, Any]) -> TaskPlan:
@@ -552,11 +551,7 @@ class ResearchTemplate:
         evidence = build_evidence(articles, kb_docs, findings)
         warnings: List[str] = []
         if not evidence:
-            answer = "未检索到足够证据回答该问题。建议换用更具体的疾病/干预名称，或上传相关指南后再试。"
-            warnings.append("没有可用证据，已返回检索空结果说明")
-            if token_sink:
-                await token_sink(answer)
-            return {"answer": answer, "citations": [], "evidence_gate": {"status": "refused"}, "warnings": warnings}
+            warnings.append("未检索到外部证据，将结合模型知识生成内容并标记待核验")
         if event_sink:
             await event_sink("evidence_synthesis", {"documents": len(evidence)})
         report = await self.synthesizer.synthesize_evidence(
@@ -565,29 +560,28 @@ class ResearchTemplate:
             evidence_trace={"template": "research_task"},
         )
         if event_sink:
-            await event_sink("evidence_gate", {"claims": len(report.key_findings), "conflicts": len(report.conflicts)})
-        decision = await self.gate.evaluate(question, report)
-        answer = compose_final_answer(report, decision)
+            await event_sink("evidence_assessment", {"claims": len(report.key_findings), "conflicts": len(report.conflicts)})
+        assessment = await self.assessor.evaluate(question, report)
+        answer = compose_final_answer(report, assessment)
         if token_sink:
             for chunk in chunk_text(answer):
                 await token_sink(chunk)
-        if decision.status != "passed":
-            warnings.extend(decision.reasons or ["证据门禁未完全通过，回答已保守降级。"])
+        warnings.extend(assessment.reasons)
         if event_sink:
             await event_sink("synthesis", {
-                "gate_status": decision.status,
-                "citations": len(decision.supported_findings),
+                "assessment_status": assessment.status,
+                "citations": len(citations_from(report, evidence)),
                 "conflicts": len(report.conflicts),
             })
         return {
             "answer": answer,
-            "citations": citations_from(report, decision, evidence),
+            "citations": citations_from(report, evidence),
             "conflicts": report.conflicts,
             "evidence_level": report.evidence_level,
             "confidence": report.confidence,
-            "evidence_gate": gate_summary(decision),
-            "agents_involved": ["research_template", "evidence_synthesizer", "evidence_gate"],
-            "warnings": warnings,
+            "evidence_assessment": assessment.to_dict(),
+            "agents_involved": ["research_template", "evidence_synthesizer", "evidence_assessor"],
+            "warnings": list(dict.fromkeys(warnings)),
         }
 
 

@@ -1,4 +1,4 @@
-"""Bridge research evidence into the MedRGAG synthesizer and EvidenceGate.
+"""Bridge research evidence into the MedRGAG synthesizer and evidence assessment.
 
 Research inputs carry heterogeneous records (PubMed dicts, KB chunks, a
 subagent narrative). This module normalizes them into EvidenceDocuments with
@@ -14,16 +14,10 @@ from typing import Any, Dict, List, Optional
 
 from knowledge.evidence_synthesizer import ResearchReport
 from knowledge.medrgag import EvidenceDocument, evidence_from_kb
-from knowledge.trusted_qa import EvidenceGateDecision
+from knowledge.trusted_qa import EvidenceAssessment
 
 PUBMED_AUTHORITY = 0.9
 _CITATION = re.compile(r"\[((?:kb|web)-[A-Za-z0-9_-]+)\]")
-
-REFUSAL_ANSWER = (
-    "## 暂无法提供可靠建议\n\n"
-    "目前可用的医学证据不足以支持明确结论，因此不作未经证实的推断。\n\n"
-    "如涉及用药、孕产妇、儿童或诊断治疗决策，请咨询医生或药师。"
-)
 
 
 def _stable_doc_id(article: Dict[str, Any]) -> str:
@@ -93,17 +87,16 @@ def _source_index(evidence: List[EvidenceDocument]) -> Dict[str, EvidenceDocumen
 
 def citations_from(
     report: ResearchReport,
-    decision: EvidenceGateDecision,
     evidence: List[EvidenceDocument],
 ) -> List[Dict[str, Any]]:
-    supported_ids: List[str] = []
-    for text in [*decision.supported_findings, *decision.supported_recommendations]:
+    cited_ids: List[str] = []
+    for text in [*report.key_findings, *report.recommendations, report.summary]:
         for identifier in _CITATION.findall(text):
-            if identifier not in supported_ids:
-                supported_ids.append(identifier)
+            if identifier not in cited_ids:
+                cited_ids.append(identifier)
     index = _source_index(evidence)
     citations: List[Dict[str, Any]] = []
-    for position, identifier in enumerate(supported_ids, 1):
+    for position, identifier in enumerate(cited_ids, 1):
         doc = index.get(identifier)
         if doc is not None:
             citations.append({
@@ -132,17 +125,19 @@ def citations_from(
     return citations
 
 
-def compose_final_answer(report: ResearchReport, decision: EvidenceGateDecision) -> str:
-    if decision.status == "refused" or not decision.supported_findings:
-        return REFUSAL_ANSWER
+def compose_final_answer(report: ResearchReport, assessment: EvidenceAssessment) -> str:
     blocks: List[str] = []
-    blocks.append("## 关键发现\n" + "\n".join(f"- {item}" for item in decision.supported_findings))
+    if report.key_findings:
+        blocks.append("## 关键发现\n" + "\n".join(f"- {item}" for item in report.key_findings))
     conflicts = [str(item).strip() for item in report.conflicts if str(item).strip()]
-    blocks.append("## 信息冲突\n" + ("\n".join(f"- {item}" for item in conflicts) if conflicts else "无明显冲突。"))
+    if conflicts:
+        blocks.append("## 信息冲突\n" + "\n".join(f"- {item}" for item in conflicts))
     if report.summary:
         blocks.append("## 综合总结\n" + report.summary)
-    if decision.supported_recommendations:
-        blocks.append("## 建议\n" + "\n".join(f"- {item}" for item in decision.supported_recommendations))
+    if report.recommendations:
+        blocks.append("## 建议\n" + "\n".join(f"- {item}" for item in report.recommendations))
+    if assessment.reasons:
+        blocks.append("## 证据增强提示\n" + "\n".join(f"- {item}" for item in assessment.reasons))
     meta = f"证据等级：{report.evidence_level or 'C'} 级；置信度：{report.confidence:.2f}"
     blocks.append("## 证据等级与置信度\n" + meta)
     return "\n\n".join(blocks)
@@ -152,24 +147,9 @@ def chunk_text(text: str, size: int = 160) -> List[str]:
     return [text[offset:offset + size] for offset in range(0, len(text), size)] if text else []
 
 
-def gate_summary(decision: EvidenceGateDecision) -> Dict[str, Any]:
-    return {
-        "status": decision.status,
-        "high_risk": decision.high_risk,
-        "supported_findings": len(decision.supported_findings),
-        "rejected_findings": len(decision.rejected_findings),
-        "external_sources": decision.external_source_count,
-        "authoritative_sources": decision.authoritative_source_count,
-        "verification_mode": decision.verification_mode,
-        "reasons": list(decision.reasons),
-    }
-
-
 __all__ = [
-    "REFUSAL_ANSWER",
     "build_evidence",
     "citations_from",
     "compose_final_answer",
     "chunk_text",
-    "gate_summary",
 ]

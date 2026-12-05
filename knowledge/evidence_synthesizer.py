@@ -141,6 +141,7 @@ class EvidenceSynthesizer:
         unresolved: List[str],
     ) -> str:
         blocks = []
+        has_external = any(doc.is_external_citation for doc in evidence)
         for doc in evidence:
             kind = "GENERATED_BACKGROUND" if doc.is_generated else "RETRIEVED_SOURCE"
             blocks.append(
@@ -148,7 +149,14 @@ class EvidenceSynthesizer:
                 f"{doc.title}\n{doc.text[:1800]}"
             )
         unresolved_text = "；".join(unresolved) or "无"
-        return f"""你是医学证据综合专家。请仅基于候选上下文回答问题。
+        generation_policy = (
+            "优先依据检索来源作答；没有可用外部来源时，可结合可靠的模型知识提供一般性信息，"
+            "必须明确说明尚需权威资料核验，不得编造文献、指南、链接或引用 ID。"
+            if not has_external else
+            "请基于检索来源作答；证据不足时可以补充可靠的模型知识，但必须区分来源事实与模型推断，"
+            "不得编造文献、指南、链接或引用 ID。"
+        )
+        return f"""你是医学证据综合专家。{generation_policy}
 检索来源可以支持事实；GENERATED_BACKGROUND 只能帮助组织推理，不能被写成外部文献或指南，也不能作为引用。
 每条关键发现尽量在句末使用真实检索文档 ID，如 [kb-...]；不要引用 generated 文档 ID。
 证据不足、来源冲突或缺失知识必须明确说明，不要补造剂量、阈值、年份或来源。

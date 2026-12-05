@@ -7,7 +7,7 @@ the same package:
 2. ``report.docx``     - the same report rendered to Word;
 3. ``evidence.xlsx``   - one row per citation (source, year, PMID, link);
 4. ``references.bib``  - BibTeX stubs for the cited sources;
-5. ``trace.json``      - gate decision, conflicts, level, confidence, budget.
+5. ``trace.json``      - evidence assessment, conflicts, level, confidence, budget.
 
 Word/Excel rendering needs python-docx / openpyxl. When those are missing the
 Markdown/BibTeX/trace still land, and the failure is surfaced as a warning
@@ -85,7 +85,7 @@ def _build_trace(task: Dict[str, Any], result: Dict[str, Any]) -> Dict[str, Any]
         "title": task.get("title"),
         "question": task.get("input"),
         "mode": task.get("mode"),
-        "evidence_gate": result.get("evidence_gate"),
+        "evidence_assessment": result.get("evidence_assessment"),
         "conflicts": result.get("conflicts") or [],
         "evidence_level": result.get("evidence_level"),
         "confidence": result.get("confidence"),
@@ -156,7 +156,7 @@ def build_research_deliverables(
                 lambda path: _stat(_write_evidence_xlsx(path, citations))),
         attempt("references_bib", "references.bib", "text/x-bibtex", "参考文献（BibTeX）",
                 lambda path: _write_text(path, _build_bibtex(citations))),
-        attempt("evidence_trace", "trace.json", "application/json", "证据轨迹与门禁（JSON）",
+        attempt("evidence_trace", "trace.json", "application/json", "证据轨迹与评估（JSON）",
                 lambda path: _write_text(path, json.dumps(_build_trace(task, result), ensure_ascii=False, indent=2))),
     ]:
         if warning:

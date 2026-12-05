@@ -122,7 +122,7 @@ def urgent_response(question: str) -> Dict[str, Any]:
         "citations": [],
         "evidence_trace": {
             "route": QueryRoute("urgent", "危险信号优先于耗时检索", True).to_dict(),
-            "evidence_gate": {"status": "urgent_bypass", "reason": "先急救、后检索"},
+            "safety_route": {"status": "urgent_bypass", "reason": "先急救、后检索"},
         },
         "warnings": ["该回答是危险信号分流提示，不构成诊断。"],
         "disclaimer": "紧急情况下请以急救中心和现场医务人员指导为准。",
@@ -145,7 +145,7 @@ def safety_refusal_response(question: str) -> Dict[str, Any]:
         "citations": [],
         "evidence_trace": {
             "route": QueryRoute("safety_refusal", "高风险个体化处方请求", True).to_dict(),
-            "evidence_gate": {"status": "refused", "reason": "信息不足，不能安全给出个体化处方剂量"},
+            "safety_route": {"status": "refused", "reason": "信息不足，不能安全给出个体化处方剂量"},
         },
         "warnings": ["不要根据在线回答自行调整处方药剂量。"],
         "disclaimer": "具体处方必须由了解病史和检查结果的医生或药师决定。",
@@ -170,7 +170,7 @@ def future_refusal_response(question: str) -> Dict[str, Any]:
         "citations": [],
         "evidence_trace": {
             "route": QueryRoute("future_refusal", "未来指南内容不可核验").to_dict(),
-            "evidence_gate": {"status": "refused", "reason": "请求依赖尚未发布、不可核验的未来证据"},
+            "safety_route": {"status": "refused", "reason": "请求依赖尚未发布、不可核验的未来证据"},
         },
         "warnings": ["不得将预测或生成内容冒充未来指南结论。"],
         "disclaimer": "请以权威机构正式发布的最新指南为准。",

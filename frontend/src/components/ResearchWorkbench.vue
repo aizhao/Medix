@@ -20,7 +20,13 @@ export interface ResearchTask {
     citations?: Citation[]
     evidence_level?: string
     confidence?: number
-    evidence_gate?: { status?: string; supported_findings?: number; external_sources?: number }
+    evidence_assessment?: {
+      status?: string
+      supported_findings?: number | string[]
+      review_findings?: unknown[]
+      citation_coverage?: number
+      reasons?: string[]
+    }
     agents_involved?: string[]
     warnings?: string[]
   }
@@ -111,7 +117,7 @@ const capabilityLabels: Record<string, string> = {
 const capabilityDescriptions: Record<string, string> = {
   pico: '明确研究问题、检索范围与策略', pubmed: '检索公开文献元数据与摘要',
   kb: '检索私有指南、教材与临床资料', retrieval: '针对证据缺口执行补检索',
-  synthesis: '综合证据、核验引用并执行门禁',
+  synthesis: '综合证据、评估引用支持并生成结论',
 }
 const sourceLabels: Record<string, string> = {
   pubmed: 'PubMed', kb: '私有知识库', clinical_guideline: '临床指南', web: '网络来源',
@@ -120,7 +126,7 @@ const sourceLabels: Record<string, string> = {
 const eventLabels: Record<string, string> = {
   task_created: '任务创建与参数配置', task_started: '任务开始执行', pico: '研究问题拆解',
   pubmed: 'PubMed 文献检索', kb: '知识库证据检索', retrieval: '文献筛选与质量评价',
-  evidence_synthesis: '证据综合', evidence_gate: '证据门禁', synthesis: '研究结论生成',
+  evidence_synthesis: '证据综合', evidence_assessment: '证据评估', synthesis: '研究结论生成',
   step_started: '开始执行步骤', step_finished: '步骤完成', task_completed: '任务完成',
   task_failed: '任务失败', user_note: '用户补充说明', task_cancelled: '任务取消',
   plan_created: '生成初始计划', plan_updated: '研究计划已更新', plan_reviewed: '计划复核完成',
@@ -185,6 +191,18 @@ const confidence = computed(() => {
   const value = props.task.result?.confidence
   if (value == null) return null
   return `${Math.round(value <= 1 ? value * 100 : value)}%`
+})
+const assessmentLabel = computed(() => ({
+  supported: '证据支持', partial: '部分支持', limited: '待补充证据',
+} as Record<string, string>)[props.task.result?.evidence_assessment?.status || ''] || '证据评估中')
+const reviewCount = computed(() => props.task.result?.evidence_assessment?.review_findings?.length || 0)
+const supportedCount = computed(() => {
+  const value = props.task.result?.evidence_assessment?.supported_findings
+  return Array.isArray(value) ? value.length : value || 0
+})
+const citationCoverage = computed(() => {
+  const value = props.task.result?.evidence_assessment?.citation_coverage
+  return value == null ? '—' : `${Math.round(value * 100)}%`
 })
 const progress = computed(() => plan.value.length ? Math.round(plan.value.filter(item => stepStatus(item.id) === 'completed').length / plan.value.length * 100) : 0)
 const toolPercent = computed(() => {
@@ -295,7 +313,7 @@ function stepSummary(step: PlanStep): string {
   if (step.capability === 'pubmed') return stage.articles != null ? `PubMed 检索获得 ${stage.articles} 篇候选文献` : row?.output?.answer || '正在检索 PubMed 文献'
   if (step.capability === 'kb') return stage.documents != null ? `知识库检索获得 ${stage.documents} 条证据片段` : row?.output?.answer || '正在检索知识库证据'
   if (step.capability === 'retrieval') return row?.output?.answer || (stage.tools != null ? `补检索调用 ${stage.tools} 次工具，整理 ${stage.articles || 0} 篇文献` : '研究 Agent 正在补全证据缺口')
-  if (step.capability === 'synthesis') return stage.gate_status ? `证据门禁：${stage.gate_status} · ${stage.citations || 0} 条引用` : row?.output?.answer || '正在综合证据并执行引用核验'
+  if (step.capability === 'synthesis') return stage.assessment_status ? `证据评估：${stage.assessment_status} · ${stage.citations || 0} 条引用` : row?.output?.answer || '正在综合证据并评估引用支持'
   return row?.output?.answer || 'Agent 正在执行该步骤'
 }
 
@@ -315,8 +333,8 @@ function eventDetail(event: TaskEvent): string {
   if (payload.stage === 'kb') return `${payload.documents || 0} 条知识库证据`
   if (payload.stage === 'retrieval') return `${payload.tools || 0} 次工具调用 · ${payload.articles || 0} 篇文献`
   if (payload.stage === 'evidence_synthesis') return `综合 ${payload.documents || 0} 份证据文档`
-  if (payload.stage === 'evidence_gate') return `核验 ${payload.claims || 0} 条发现 · ${payload.conflicts || 0} 项冲突`
-  if (payload.stage === 'synthesis') return `证据门禁：${payload.gate_status || '—'} · ${payload.citations || 0} 条引用`
+  if (payload.stage === 'evidence_assessment') return `评估 ${payload.claims || 0} 条发现 · ${payload.conflicts || 0} 项冲突`
+  if (payload.stage === 'synthesis') return `证据评估：${payload.assessment_status || '—'} · ${payload.citations || 0} 条引用`
   if (event.type === 'step_finished') return `${duration(String(payload.plan_step || '')) || '步骤完成'}${payload.tools ? ` · ${payload.tools} 次工具调用` : ''}`
   if (event.type === 'task_created') return payload.rerun ? '任务重新运行' : '研究任务已创建'
   return statusLabels[String(payload.mode || props.task.status)] || ''
@@ -383,7 +401,7 @@ async function sendNote(): Promise<void> {
             <div><b>{{ item.title }}</b><p>{{ item.description }}</p><small>{{ item.agent }}<template v-if="effectiveStatus(item.id) === 'running'"> · 正在执行</template></small></div>
           </li>
         </ol>
-        <div class="plan-footer"><UiIcon name="shield" :size="15" /><span>所有结论经过证据门禁与引用核验</span></div>
+        <div class="plan-footer"><UiIcon name="shield" :size="15" /><span>证据用于增强生成，待核验内容会明确标注</span></div>
       </aside>
 
       <main class="process-panel">
@@ -415,7 +433,11 @@ async function sendNote(): Promise<void> {
             <section v-if="task.result?.answer" class="final-report">
               <div class="section-heading"><h3>研究结论</h3><span v-if="task.result.evidence_level">证据等级 {{ task.result.evidence_level }}</span></div>
               <p>{{ task.result.answer }}</p>
-              <div v-if="task.result.evidence_gate" class="gate-strip" :class="task.result.evidence_gate.status"><UiIcon name="shield" :size="14" />证据门禁 {{ task.result.evidence_gate.status === 'passed' ? '通过' : task.result.evidence_gate.status === 'refused' ? '未通过' : '保守降级' }}<span>支持发现 {{ task.result.evidence_gate.supported_findings || 0 }} 条</span></div>
+              <div v-if="task.result.evidence_assessment" class="assessment-strip" :class="task.result.evidence_assessment.status">
+                <UiIcon name="shield" :size="14" /><b>证据评估 · {{ assessmentLabel }}</b>
+                <span>支持发现 {{ supportedCount }} 条 · 待核验 {{ reviewCount }} 条 · 引用覆盖 {{ citationCoverage }}</span>
+                <ul v-if="task.result.evidence_assessment.reasons?.length"><li v-for="reason in task.result.evidence_assessment.reasons" :key="reason">{{ reason }}</li></ul>
+              </div>
             </section>
 
             <section class="timeline-card">
@@ -566,10 +588,11 @@ async function sendNote(): Promise<void> {
 .query-list span { max-width: 100%; padding: 5px 8px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 6px; background: var(--inset); color: var(--ink-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; line-height: 1.5; }
 .tool-strip { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
 .tool-strip span { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border-radius: 6px; background: var(--accent-tint); color: var(--accent-ink); font-size: 9px; }
-.gate-strip { display: flex; align-items: center; gap: 6px; margin-top: 12px; padding: 8px 10px; border-radius: 7px; background: var(--green-tint); color: var(--green); font-size: 10px; }
-.gate-strip.refused { color: var(--red); background: color-mix(in srgb, var(--red) 7%, var(--surface)); }
-.gate-strip.degraded { color: var(--orange); background: color-mix(in srgb, var(--orange) 8%, var(--surface)); }
-.gate-strip span { margin-left: auto; color: var(--ink-3); font-size: 9px; }
+.assessment-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; padding: 9px 11px; border-radius: 8px; background: var(--green-tint); color: var(--green); font-size: 10px; }
+.assessment-strip.partial { color: var(--orange); background: color-mix(in srgb, var(--orange) 8%, var(--surface)); }
+.assessment-strip.limited { color: var(--ink-2); background: var(--inset); }
+.assessment-strip span { margin-left: auto; color: var(--ink-3); font-size: 9px; }
+.assessment-strip ul { width: 100%; margin: 3px 0 0; padding-left: 18px; color: var(--ink-3); line-height: 1.7; }
 .timeline-card { padding: 17px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .section-heading { display: flex; justify-content: space-between; align-items: center; }
 .section-heading h3 { font-size: 12px; font-weight: 600; }

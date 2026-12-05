@@ -142,41 +142,43 @@ class SwarmCoordinator:
                 os.getenv("MEDIX_MEDRGAG_TIMEOUT", "120"),
             )
             return {
-                "answer": (
-                    "## 当前无法给出可靠的医学结论\n\n"
-                    "MedRGAG 证据核验超时。为避免输出未经核验的医学事实，"
-                    "本次不提供推测性结论，请稍后重试或咨询医生、药师。"
-                ),
+                "answer": "",
                 "mode": "evidence_augmented_timeout",
-                "agents_involved": ["medrgag_pipeline", "evidence_gate"],
+                "agents_involved": ["medrgag_pipeline", "evidence_assessor"],
                 "citations": [],
+                "evidence_assessment": {
+                    "status": "limited",
+                    "review_findings": [],
+                    "citation_coverage": 0.0,
+                    "reasons": ["MedRGAG 证据阶段超时"],
+                },
                 "evidence_trace": {
                     "pipeline": "unified_medrgag",
                     "route": route_data,
                     "agent_findings_count": len(agent_findings or []),
-                    "evidence_gate": {"status": "refused", "reasons": ["MedRGAG 证据阶段超时"]},
                 },
-                "warnings": ["MedRGAG 证据阶段超时，已安全降级。"],
-                "disclaimer": "未完成证据核验，本次不提供医学结论。",
+                "warnings": ["MedRGAG 证据阶段超时，将基于 Agent 已有分析继续生成。"],
+                "disclaimer": "证据检索未完成，请结合权威资料复核生成内容。",
             }
         except Exception as exc:
             logger.exception(f"MedRGAG evidence stage failed: {exc}")
             return {
-                "answer": (
-                    "## 当前无法给出可靠的医学结论\n\n"
-                    "统一 Agent 流程已完成，但 MedRGAG 证据阶段暂时不可用。"
-                    "为避免无依据回答，本次不输出医学事实结论，请稍后重试或咨询医生、药师。"
-                ),
+                "answer": "",
                 "mode": "evidence_augmented",
-                "agents_involved": ["medrgag_pipeline", "evidence_gate"],
+                "agents_involved": ["medrgag_pipeline", "evidence_assessor"],
                 "citations": [],
+                "evidence_assessment": {
+                    "status": "limited",
+                    "review_findings": [],
+                    "citation_coverage": 0.0,
+                    "reasons": ["MedRGAG 证据阶段失败"],
+                },
                 "evidence_trace": {
                     "pipeline": "unified_medrgag",
                     "route": route_data,
-                    "evidence_gate": {"status": "refused", "reasons": ["MedRGAG 证据阶段失败"]},
                 },
                 "warnings": [f"MedRGAG 证据阶段失败：{str(exc)[:300]}"],
-                "disclaimer": "未完成证据核验，本次不提供医学结论。",
+                "disclaimer": "证据检索未完成，请结合权威资料复核生成内容。",
             }
 
     def _save_long_term_result(
@@ -427,31 +429,23 @@ class SwarmCoordinator:
             final_answer = result.get('answer', '')
 
             if evidence_result is not None:
-                gate_status = (
-                    evidence_result.get("evidence_trace", {})
-                    .get("evidence_gate", {})
-                    .get("status")
-                )
                 result.update({
                     "citations": evidence_result.get("citations", []),
+                    "evidence_assessment": evidence_result.get("evidence_assessment"),
                     "evidence_trace": evidence_result.get("evidence_trace", {}),
                     "warnings": evidence_result.get("warnings", []),
                     "disclaimer": evidence_result.get("disclaimer", result.get("disclaimer", "")),
                     "agents_involved": [agent.agent_id, *evidence_result.get("agents_involved", [])],
                     "mode": "medrgag_guided_single",
                 })
-                # 证据门禁拒绝时，Agent 生成结果不能越过安全边界。
-                if gate_status == "refused":
-                    result["answer"] = evidence_result.get("answer", final_answer)
-                else:
-                    await self._emit_event(event_sink, "synthesis", "基于证据生成最终回答")
-                    with trace_stage("synthesis", "生成最终回答"):
-                        result["answer"] = await self.lead_agent.synthesize_single_result(
-                            question=question,
-                            agent_result=result,
-                            evidence=evidence_result,
-                            token_sink=token_sink,
-                        )
+                await self._emit_event(event_sink, "synthesis", "基于证据生成最终回答")
+                with trace_stage("synthesis", "生成最终回答"):
+                    result["answer"] = await self.lead_agent.synthesize_single_result(
+                        question=question,
+                        agent_result=result,
+                        evidence=evidence_result,
+                        token_sink=token_sink,
+                    )
                 final_answer = result["answer"]
 
             result.update({
@@ -625,12 +619,6 @@ class SwarmCoordinator:
 
         # Step 3: LeadAgent 汇总结果
         # 即使超时，也尝试汇总已完成的部分结果
-        gate_status = (
-            (evidence_result or {})
-            .get("evidence_trace", {})
-            .get("evidence_gate", {})
-            .get("status")
-        )
         await self._emit_event(event_sink, "synthesis", "融合多 Agent 结果生成回答")
         with trace_stage("synthesis", "生成最终回答"):
             final_answer = await self.lead_agent.synthesize_results(
@@ -638,13 +626,8 @@ class SwarmCoordinator:
                 shared_context=shared_context,
                 timeout_occurred=timeout_occurred,
                 evidence=evidence_result,
-                # A refused gate will replace this text, so never stream it.
-                token_sink=None if gate_status == "refused" else token_sink,
+                token_sink=token_sink,
             )
-        # 证据门禁拒绝时，不能让 LeadAgent 用自由生成内容覆盖安全降级。
-        if evidence_result:
-            if gate_status == "refused":
-                final_answer = evidence_result.get("answer", final_answer)
 
         end_time = datetime.now()
 
@@ -718,6 +701,7 @@ class SwarmCoordinator:
         result['suggestions'] = self._extract_suggestions(final_answer)
         if evidence_result:
             result['citations'] = evidence_result.get('citations', [])
+            result['evidence_assessment'] = evidence_result.get('evidence_assessment')
             result['evidence_trace'] = evidence_result.get('evidence_trace', {})
             result['warnings'] = evidence_result.get('warnings', [])
             result['agents_involved'].extend(evidence_result.get('agents_involved', []))
@@ -729,17 +713,6 @@ class SwarmCoordinator:
             result['disclaimer'] = f"以上分析基于 {len(completed_agents)} 个 Agent 的部分协作结果（部分分析模块超时未完成），仅供参考，不能替代医生诊断。"
         else:
             result['disclaimer'] = "以上分析基于多个专业 Agent 的协作，仅供参考，不能替代医生诊断。"
-        if evidence_result:
-            gate_status = (
-                evidence_result.get("evidence_trace", {})
-                .get("evidence_gate", {})
-                .get("status")
-            )
-            if gate_status == "refused":
-                result['disclaimer'] = evidence_result.get(
-                    'disclaimer', result['disclaimer']
-                )
-
         return result
 
     async def _worker_execute_assigned_tasks(
@@ -814,6 +787,7 @@ class SwarmCoordinator:
                 result["medrgag_evidence"] = worker_evidence
                 result["citations"] = worker_evidence.get("citations", [])
                 result["evidence_trace"] = worker_evidence.get("evidence_trace", {})
+                result["evidence_assessment"] = worker_evidence.get("evidence_assessment")
                 result["evidence_warnings"] = worker_evidence.get("warnings", [])
             shared_context.complete_subtask(subtask.id, worker.agent_id, result)
             logger.info(f"{worker.agent_id}: Completed {subtask.type}")
@@ -826,6 +800,7 @@ class SwarmCoordinator:
         packages = []
         citations = []
         warnings = []
+        assessments = []
         seen_ids = set()
         for contribution in shared_context.get_contributions():
             package = (contribution.result or {}).get("medrgag_evidence")
@@ -835,8 +810,12 @@ class SwarmCoordinator:
                 "agent_id": contribution.agent_id,
                 "subtask_id": contribution.subtask_id,
                 "answer": package.get("answer", ""),
+                "evidence_assessment": package.get("evidence_assessment"),
                 "evidence_trace": package.get("evidence_trace", {}),
             })
+            assessment = package.get("evidence_assessment")
+            if isinstance(assessment, dict):
+                assessments.append(assessment)
             warnings.extend(package.get("warnings", []))
             for citation in package.get("citations", []):
                 citation_id = citation.get("id") if isinstance(citation, dict) else str(citation)
@@ -845,23 +824,24 @@ class SwarmCoordinator:
                     citations.append(citation)
         if not packages:
             return None
-        refused = all(
-            item.get("evidence_trace", {}).get("evidence_gate", {}).get("status") == "refused"
-            for item in packages
-        )
+        statuses = {str(item.get("status")) for item in assessments}
+        status = "limited" if "limited" in statuses or not statuses else "partial" if "partial" in statuses else "supported"
         return {
             "answer": "\n\n".join(item["answer"] for item in packages if item["answer"]),
             "citations": citations,
-            "warnings": warnings,
+            "warnings": list(dict.fromkeys(warnings)),
+            "evidence_assessment": {
+                "status": status,
+                "worker_count": len(packages),
+                "citation_coverage": round(sum(float(item.get("citation_coverage") or 0) for item in assessments) / len(assessments), 2) if assessments else 0.0,
+                "review_findings": [finding for item in assessments for finding in (item.get("review_findings") or [])],
+                "reasons": list(dict.fromkeys(reason for item in assessments for reason in (item.get("reasons") or []))),
+            },
             "evidence_trace": {
                 "pipeline": "worker_medrgag_fusion",
                 "worker_packages": packages,
-                "evidence_gate": {
-                    "status": "refused" if refused else "passed",
-                    "worker_count": len(packages),
-                },
             },
-            "agents_involved": ["worker_medrgag", "evidence_gate"],
+            "agents_involved": ["worker_medrgag", "evidence_assessor"],
         }
 
     def _extract_suggestions(self, final_answer: str) -> List[str]:

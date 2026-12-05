@@ -137,8 +137,10 @@ input[type=checkbox] { accent-color:var(--accent); width:15px; height:15px; curs
 .shimmer { animation:ui-shimmer 1.6s ease-in-out infinite; }
 .evidence-rail { display:block; border:0; border-left:1px solid var(--line); border-radius:0; box-shadow:none; padding:23px 20px; background:var(--surface); }
 .rail-title { font-size:12px; font-weight:550; }.rail-heading { color:var(--ink); font-size:11px; font-weight:550; }
-.gate-state { display:flex; align-items:center; gap:7px; font-size:10px; color:var(--ink-3); margin:16px 0 0; }
-.gate-state.passed { color:var(--green); }.gate-state.passed .chip-dot { background:var(--green); }.gate-state.refused { color:var(--orange); }
+.assessment-state { display:flex; align-items:center; gap:7px; font-size:10px; color:var(--ink-3); margin:16px 0 0; }
+.assessment-state.supported { color:var(--green); }.assessment-state.supported .chip-dot { background:var(--green); }
+.assessment-state.partial { color:var(--orange); }.assessment-state.partial .chip-dot { background:var(--orange); }
+.assessment-state.limited .chip-dot { background:var(--ink-3); }
 .evidence-placeholder { padding:35px 8px 21px; text-align:center; }
 .evidence-illustration { position:relative; margin:0 auto 18px; width:52px; height:62px; display:grid; place-items:center; background:var(--inset); border:1px solid var(--line-strong); border-radius:8px; transform:rotate(-5deg); color:var(--ink-3); }
 .evidence-illustration>.ui-icon:last-child { position:absolute; bottom:-5px; right:-8px; color:var(--green); background:var(--surface); border-radius:5px; }
