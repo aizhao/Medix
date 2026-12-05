@@ -22,6 +22,17 @@ class TaskStep:
     id: str
     task: str
     depends_on: List[str] = field(default_factory=list)
+    capability: str = ""
+    params: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "task": self.task,
+            "depends_on": list(self.depends_on),
+            "capability": self.capability,
+            "params": dict(self.params),
+        }
 
 
 @dataclass
@@ -30,15 +41,16 @@ class TaskPlan:
     task_id: str
     goal: str
     steps: List[TaskStep]
+    dynamic: bool = False
+    reason: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "task_id": self.task_id,
             "goal": self.goal,
-            "steps": [
-                {"id": s.id, "task": s.task, "depends_on": list(s.depends_on)}
-                for s in self.steps
-            ],
+            "dynamic": self.dynamic,
+            "reason": self.reason,
+            "steps": [step.to_dict() for step in self.steps],
         }
 
     @classmethod
@@ -48,6 +60,8 @@ class TaskPlan:
                 id=str(step["id"]),
                 task=str(step["task"]),
                 depends_on=[str(d) for d in step.get("depends_on", [])],
+                capability=str(step.get("capability") or ""),
+                params=dict(step.get("params") or {}),
             )
             for step in data.get("steps", [])
         ]
@@ -55,6 +69,8 @@ class TaskPlan:
             task_id=str(data.get("task_id") or uuid.uuid4().hex[:12]),
             goal=str(data.get("goal", "")),
             steps=steps,
+            dynamic=bool(data.get("dynamic", False)),
+            reason=str(data.get("reason") or ""),
         )
 
 
@@ -183,18 +199,26 @@ class Planner:
         self.llm_client = llm_client
         self.max_retries = max_retries
 
-    async def generate_plan(self, goal: str) -> TaskPlan:
+    async def generate_plan(
+        self,
+        goal: str,
+        *,
+        prompt_template: str = _PLAN_PROMPT,
+        task_id: str = "",
+        validator=None,
+        prompt_values: Optional[Dict[str, Any]] = None,
+    ) -> TaskPlan:
         """生成并通过校验的执行计划；重试耗尽仍失败则抛 ValueError"""
         last_issues: List[str] = []
         for attempt in range(self.max_retries):
-            prompt = _PLAN_PROMPT.format(goal=goal)
+            prompt = prompt_template.format(goal=goal, task_id=task_id, **(prompt_values or {}))
             if last_issues:
                 prompt += f"\n\n上一次计划校验未通过，请修正：\n" + "\n".join(
                     f"- {issue}" for issue in last_issues
                 )
             raw = await self.llm_client.chat([
                 {"role": "user", "content": prompt}
-            ])
+            ], temperature=0.2)
             data = _extract_json(raw)
             if data is None:
                 last_issues = ["输出不是合法 JSON"]
@@ -202,8 +226,11 @@ class Planner:
                 continue
 
             plan = TaskPlan.from_dict(data)
-            issues = validate_plan(plan)
+            if task_id:
+                plan.task_id = task_id
+            issues = validator(plan) if validator else validate_plan(plan)
             if not issues:
+                plan.dynamic = True
                 logger.info(
                     f"Planner 生成合法计划: {len(plan.steps)} 步"
                     f"（第 {attempt + 1} 次尝试）"

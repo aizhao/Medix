@@ -120,10 +120,12 @@ class TaskExecutor:
         checkpoint = self.checkpoint_store.load(plan.task_id)
         if checkpoint is None:
             return
-        if checkpoint.plan != plan.to_dict():
-            logger.warning(f"任务 {plan.task_id} 计划已变化，忽略旧检查点")
-            return
+        plan_changed = checkpoint.plan != plan.to_dict()
+        if plan_changed:
+            logger.info(f"任务 {plan.task_id} 计划已更新，复用仍有效的步骤结果")
         for step_id, data in checkpoint.results.items():
+            if step_id not in {step.id for step in plan.steps}:
+                continue
             result = result_from_dict(data)
             report.results[step_id] = result
             if result.success and not result.skipped:

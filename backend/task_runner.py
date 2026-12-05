@@ -17,8 +17,8 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 from loguru import logger
 
 from agents.runtime.budget_manager import BudgetManager
-from agents.runtime.checkpoint import CheckpointStore
-from agents.runtime.executor import ExecutionReport, TaskExecutor
+from agents.runtime.checkpoint import Checkpoint, CheckpointStore
+from agents.runtime.executor import ExecutionReport, TaskExecutor, result_to_dict
 from agents.runtime.planner import TaskPlan, TaskStep, validate_plan
 from core.cassette import TaskCassette
 
@@ -129,15 +129,37 @@ class TaskRunner:
                 return artifact
         return {}
 
-    def _build_plan(self, task: Dict[str, Any]) -> TaskPlan:
+    async def _build_plan(
+        self, task: Dict[str, Any], research_template: Any, resuming: bool
+    ) -> tuple[TaskPlan, bool]:
+        checkpoint_store = CheckpointStore(self.checkpoint_dir)
+        checkpoint = checkpoint_store.load(str(task["id"])) if resuming else None
+        if checkpoint is not None:
+            try:
+                plan = TaskPlan.from_dict(checkpoint.plan)
+                if not validate_plan(plan):
+                    return plan, plan.dynamic
+            except (KeyError, TypeError, ValueError):
+                logger.warning(f"任务 {task['id']} 检查点计划无效，将重新规划")
+
         template = self._template_for(str(task.get("mode")))
+        if str(task.get("mode")) == "research" and self.cassette.mode != "replay":
+            try:
+                plan = await research_template.build_dynamic_plan(task)
+                return plan, True
+            except Exception as exc:  # noqa: BLE001 - planning must degrade to a safe known workflow
+                logger.warning(f"任务 {task['id']} 动态规划失败，使用默认研究流程: {exc}")
+                self._emit(str(task["id"]), "plan_fallback", {
+                    "reason": str(exc)[:500],
+                    "message": "动态规划失败，已使用默认研究流程",
+                })
         if template is not None:
-            return template.build_plan(task)
+            return template.build_plan(task), False
         return TaskPlan(
             task_id=str(task["id"]),
             goal=str(task["title"]),
             steps=[TaskStep(id="answer", task=str(task["input"]))],
-        )
+        ), False
 
     async def _wait_until_runnable(self, task_id: str) -> None:
         while True:
@@ -184,12 +206,20 @@ class TaskRunner:
             budget=budget,
             checkpoint_store=CheckpointStore(str(Path(self.checkpoint_dir))),
         )
-        plan = self._build_plan(task)
+        plan, dynamic_plan = await self._build_plan(task, research_template, resuming)
         issues = validate_plan(plan)
         if issues:
             self._finish_failed(task, f"计划校验失败: {'; '.join(issues)}")
             return
-        self._emit(task_id, "plan_created", {"goal": plan.goal, "steps": [step.id for step in plan.steps]})
+        CheckpointStore(self.checkpoint_dir).save(Checkpoint(task_id=task_id, plan=plan.to_dict()))
+        plan_revision = 1
+        self._emit(task_id, "plan_created", {
+            "goal": plan.goal,
+            "dynamic": dynamic_plan,
+            "revision": plan_revision,
+            "reason": "已根据研究问题生成初始计划",
+            "steps": plan.to_dict()["steps"],
+        })
 
         if task.get("session_id") and not resuming:
             self.store.append_message(
@@ -223,9 +253,19 @@ class TaskRunner:
             if boundary:
                 note_cursor = int(boundary[-1]["seq"])
             row = self.store.add_task_step(
-                task_id, kind="step", name=step.task[:80], input={"plan_step": step.id, "depends_on": step.depends_on}
+                task_id,
+                kind="step",
+                name=step.task[:80],
+                input={
+                    "plan_step": step.id,
+                    "depends_on": step.depends_on,
+                    "capability": step.capability,
+                    "params": step.params,
+                },
             )
-            self._emit(task_id, "step_started", {"step_id": row["id"], "plan_step": step.id, "name": row["name"]})
+            self._emit(task_id, "step_started", {
+                "step_id": row["id"], "plan_step": step.id, "name": row["name"], "capability": step.capability,
+            })
             started = time.perf_counter()
             from knowledge.milvus_kb import reset_knowledge_scope, set_knowledge_scope
 
@@ -308,11 +348,85 @@ class TaskRunner:
             self._emit(
                 task_id,
                 "step_finished",
-                {"step_id": row["id"], "plan_step": step.id, "duration_ms": int((time.perf_counter() - started) * 1000), "tools": tools},
+                {"step_id": row["id"], "plan_step": step.id, "capability": step.capability, "duration_ms": int((time.perf_counter() - started) * 1000), "tools": tools},
             )
             return result
 
         try:
+            checkpoint = CheckpointStore(self.checkpoint_dir).load(task_id) if resuming else None
+            synthesis_ids = {step.id for step in plan.steps if step.capability == "synthesis"}
+            synthesis_already_done = bool(checkpoint and any(
+                checkpoint.results.get(step_id, {}).get("success") for step_id in synthesis_ids
+            ))
+            if str(task["mode"]) == "research" and dynamic_plan and not synthesis_already_done:
+                collection_steps = [step for step in plan.steps if step.capability != "synthesis"]
+                if collection_steps:
+                    collection_plan = TaskPlan(
+                        task_id=plan.task_id,
+                        goal=plan.goal,
+                        steps=collection_steps,
+                        dynamic=True,
+                        reason=plan.reason,
+                    )
+                    collection_report = await executor.execute(collection_plan, handler)
+                    if collection_report.failed:
+                        failure = next(
+                            (item.error for item in collection_report.results.values() if item.step_id in collection_report.failed and item.error),
+                            "证据检索失败",
+                        )
+                        self._finish_failed(task, failure)
+                        return
+                    if not collection_report.aborted:
+                        completed_steps = []
+                        for step in collection_steps:
+                            item = collection_report.results.get(step.id)
+                            if item is None or not item.success or not isinstance(item.output, dict):
+                                continue
+                            output = item.output
+                            completed_steps.append({
+                                "id": step.id,
+                                "task": step.task,
+                                "capability": step.capability,
+                                "answer": str(output.get("answer") or "")[:800],
+                                "articles": len(output.get("articles") or []),
+                                "documents": len(output.get("docs") or []),
+                                "citations": len(output.get("citations") or []),
+                                "warnings": list(output.get("warnings") or [])[:3],
+                            })
+                        try:
+                            revised = await research_template.revise_dynamic_plan(
+                                task,
+                                plan,
+                                completed_steps,
+                                max(0, int(task["budget_tools"]) - used_tools),
+                            )
+                        except Exception as exc:  # noqa: BLE001 - replanning is an optional improvement
+                            logger.warning(f"任务 {task_id} 计划复核失败，继续执行当前计划: {exc}")
+                            self._emit(task_id, "plan_update_skipped", {
+                                "message": "证据复核完成，当前计划无需强制调整",
+                                "reason": str(exc)[:500],
+                            })
+                        else:
+                            if [step.to_dict() for step in revised.steps] != [step.to_dict() for step in plan.steps]:
+                                plan = revised
+                                plan_revision += 1
+                                CheckpointStore(self.checkpoint_dir).save(Checkpoint(
+                                    task_id=task_id,
+                                    plan=plan.to_dict(),
+                                    results={sid: result_to_dict(item) for sid, item in collection_report.results.items()},
+                                ))
+                                self._emit(task_id, "plan_updated", {
+                                    "goal": plan.goal,
+                                    "dynamic": True,
+                                    "revision": plan_revision,
+                                    "reason": plan.reason or "根据证据缺口调整研究计划",
+                                    "steps": plan.to_dict()["steps"],
+                                })
+                            else:
+                                self._emit(task_id, "plan_reviewed", {
+                                    "revision": plan_revision,
+                                    "reason": revised.reason or "现有证据已覆盖研究问题，无需增加检索",
+                                })
             report = await executor.execute(plan, handler)
         except TaskCancelled:
             return
@@ -322,7 +436,7 @@ class TaskRunner:
             self._finish_failed(task, str(exc))
             return
 
-        result = self._assemble_result(task, report, budget, used_tools)
+        result = self._assemble_result(task, report, budget, used_tools, plan)
         current = self.store.get_task(task_id)
         if current is None or current["status"] == "cancelled":
             return
@@ -391,9 +505,16 @@ class TaskRunner:
             logger.warning(f"交付物生成异常: {exc}")
             return None, [f"交付物生成异常: {exc}"]
 
-    def _assemble_result(self, task: Dict[str, Any], report: ExecutionReport, budget: BudgetManager, used_tools: int) -> Dict[str, Any]:
-        outputs = [result.output for result in report.results.values() if result.success and isinstance(result.output, dict)]
-        last = outputs[-1] if outputs else {}
+    def _assemble_result(self, task: Dict[str, Any], report: ExecutionReport, budget: BudgetManager, used_tools: int, plan: TaskPlan) -> Dict[str, Any]:
+        outputs = []
+        synthesis_success = False
+        for step in reversed(plan.steps):
+            result = report.results.get(step.id)
+            if step.capability == "synthesis" and result is not None and result.success:
+                synthesis_success = True
+            if result is not None and result.success and isinstance(result.output, dict):
+                outputs.append(result.output)
+        last = outputs[0] if outputs else {}
         warnings = list(last.get("warnings") or [])
         if report.failed:
             warnings.append(f"失败步骤: {', '.join(report.failed)}")
@@ -416,6 +537,14 @@ class TaskRunner:
         for key in ("evidence_gate", "conflicts", "evidence_level", "confidence", "evidence_trace", "suggestions", "artifacts"):
             if key in last:
                 result[key] = last[key]
+        if str(task["mode"]) == "research" and not synthesis_success:
+            result.update({
+                "answer": "研究未完成证据综合与门禁，暂不输出最终医学结论。",
+                "citations": [],
+                "evidence_gate": {"status": "refused"},
+                "degraded": True,
+            })
+            result.setdefault("warnings", []).append("证据综合步骤未完成，已阻止未核验结论输出")
         return result
 
     def _finish_failed(self, task: Dict[str, Any], error: str) -> None:

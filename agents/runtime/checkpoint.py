@@ -3,7 +3,7 @@ Deep Agent Runtime - Checkpoint 持久化与恢复
 
 执行器每完成一个批次后把状态落盘为 JSON，任务中断后可恢复：
 - 恢复时复用已成功步骤的输出，只重新执行失败/跳过/未执行的步骤；
-- 计划内容变化时旧检查点自动失效；
+- 计划动态更新时复用 ID 仍匹配的步骤结果；
 - 写入采用临时文件 + os.replace 保证原子性。
 """
 from __future__ import annotations
