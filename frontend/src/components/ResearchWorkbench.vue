@@ -181,9 +181,48 @@ const plan = computed<PlanStep[]>(() => {
     }]
   })
 })
+const activityIds = computed(() => {
+  const ids: string[] = []
+  const seen = new Set<string>()
+  for (const event of props.events) {
+    const id = String(event.payload.plan_step || '')
+    if (!id || seen.has(id) || !['step_started', 'step_finished', 'step_failed'].includes(event.type)) continue
+    seen.add(id)
+    ids.push(id)
+  }
+  for (const row of props.task.steps || []) {
+    const id = String(row.input?.plan_step || row.step_id || row.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+  }
+  return ids
+})
+const activities = computed<PlanStep[]>(() => activityIds.value.map((id) => {
+  const planned = plan.value.find(item => item.id === id)
+  if (planned) return planned
+  const row = props.task.steps?.find(step => String(step.input?.plan_step || step.step_id || step.id) === id)
+  const capability = String(row?.input?.capability || '')
+  return {
+    id,
+    title: row?.name || id,
+    description: capabilityDescriptions[capability] || 'Agent 正在执行研究活动',
+    agent: capabilityLabels[capability] || 'Research Agent',
+    capability,
+    depends_on: row?.input?.depends_on || [],
+    params: row?.input?.params || {},
+  }
+}))
 const planRevision = computed(() => Number(planEvent.value?.payload.revision || 1))
 const planReason = computed(() => String(planEvent.value?.payload.reason || ''))
-const currentStep = computed(() => plan.value.find(item => stepStatus(item.id) === 'running'))
+const currentActivity = computed(() => activities.value.find(item => stepStatus(item.id) === 'running'))
+const completedCount = computed(() => activities.value.filter(item => stepStatus(item.id) === 'completed').length)
+const planningLabel = computed(() => {
+  if (props.task.status === 'completed') return '研究已结束'
+  if (props.task.status === 'failed') return '研究已中止'
+  if (props.task.status === 'cancelled') return '研究已取消'
+  return planEvent.value ? '研究计划已形成，正在启动执行' : 'Agent 正在分析问题并制定研究计划'
+})
 const citations = computed(() => props.task.result?.citations || [])
 const artifacts = computed(() => (props.task.artifacts || []).filter(item => item.kind !== 'input'))
 const visibleSources = computed(() => showAllSources.value ? citations.value : citations.value.slice(0, 4))
@@ -204,7 +243,6 @@ const citationCoverage = computed(() => {
   const value = props.task.result?.evidence_assessment?.citation_coverage
   return value == null ? '—' : `${Math.round(value * 100)}%`
 })
-const progress = computed(() => plan.value.length ? Math.round(plan.value.filter(item => stepStatus(item.id) === 'completed').length / plan.value.length * 100) : 0)
 const toolPercent = computed(() => {
   const total = Number(props.task.budget_tools || 0)
   return total ? Math.min(100, Math.round(Number(props.task.used_tools || 0) / total * 100)) : 0
@@ -308,7 +346,7 @@ function stepSummary(step: PlanStep): string {
       stage.intervention && `干预：${stage.intervention}`,
       stage.outcome && `结局：${stage.outcome}`,
     ].filter(Boolean)
-    return parts.join(' · ') || row?.output?.answer || '已明确研究问题与检索策略'
+    return parts.join(' · ') || row?.output?.answer || (status === 'running' ? '正在解析研究问题与检索策略' : '已明确研究问题与检索策略')
   }
   if (step.capability === 'pubmed') return stage.articles != null ? `PubMed 检索获得 ${stage.articles} 篇候选文献` : row?.output?.answer || '正在检索 PubMed 文献'
   if (step.capability === 'kb') return stage.documents != null ? `知识库检索获得 ${stage.documents} 条证据片段` : row?.output?.answer || '正在检索知识库证据'
@@ -383,24 +421,24 @@ async function sendNote(): Promise<void> {
 
     <div class="workbench-body">
       <aside class="plan-panel">
-        <div class="plan-heading"><h2>任务计划</h2><span>v{{ planRevision }} · {{ plan.filter(item => effectiveStatus(item.id) === 'completed').length }}/{{ plan.length }}</span></div>
-        <p v-if="planReason" class="plan-reason">{{ planReason }}</p>
+        <div class="plan-heading"><h2>运行状态</h2><span>{{ completedCount }} 项已完成</span></div>
+        <p class="plan-reason">Agent 会根据研究进展和证据缺口动态调整后续活动。</p>
         <div class="plan-meta">
           <div><span>执行方式</span><b>动态 Agent</b></div>
-          <div><span>检索范围</span><b>PubMed + 知识库</b></div>
-          <div><span>当前焦点</span><b>{{ currentStep?.title || '等待开始' }}</b></div>
+          <div><span>计划版本</span><b>v{{ planRevision }}</b></div>
+          <div><span>当前活动</span><b>{{ currentActivity?.title || '等待执行' }}</b></div>
         </div>
         <div class="budget-box">
           <div><span>工具预算</span><b>{{ task.used_tools || 0 }} / {{ task.budget_tools || 0 }}</b></div>
           <div class="progress-track"><i :style="{ width: `${toolPercent}%` }"></i></div>
           <small>剩余 {{ Math.max(0, (task.budget_tools || 0) - (task.used_tools || 0)) }} 次工具调用</small>
         </div>
-        <ol class="plan-list">
-          <li v-for="(item, index) in plan" :key="item.id" :class="effectiveStatus(item.id)">
-            <div class="plan-marker"><UiIcon v-if="effectiveStatus(item.id) === 'completed'" name="check" :size="12" /><i v-else-if="effectiveStatus(item.id) === 'running'" class="ui-spinner"></i><span v-else>{{ index + 1 }}</span></div>
-            <div><b>{{ item.title }}</b><p>{{ item.description }}</p><small>{{ item.agent }}<template v-if="effectiveStatus(item.id) === 'running'"> · 正在执行</template></small></div>
-          </li>
-        </ol>
+        <div class="activity-focus" :class="currentActivity ? effectiveStatus(currentActivity.id) : ''">
+          <div class="activity-focus-icon"><i v-if="currentActivity" class="ui-spinner"></i><UiIcon v-else name="activity" :size="16" /></div>
+          <span>当前焦点</span>
+          <b>{{ currentActivity?.title || planningLabel }}</b>
+          <p>{{ currentActivity ? stepSummary(currentActivity) : '只有实际开始执行的活动才会显示在研究进程中。' }}</p>
+        </div>
         <div class="plan-footer"><UiIcon name="shield" :size="15" /><span>证据用于增强生成，待核验内容会明确标注</span></div>
       </aside>
 
@@ -419,7 +457,15 @@ async function sendNote(): Promise<void> {
           <template v-if="activeTab === 'process'">
             <p v-if="task.error" class="workbench-error">{{ task.error }}</p>
             <div v-if="planRevision > 1" class="plan-update"><UiIcon name="sparkles" :size="15" /><div><b>计划已更新至 v{{ planRevision }}</b><span>{{ planReason }}</span></div></div>
-            <div v-for="item in plan" :key="item.id" class="process-card" :class="effectiveStatus(item.id)">
+            <div v-if="!activities.length" class="process-card planning">
+              <div class="process-card-head">
+                <div class="process-icon"><i v-if="!terminal.has(task.status)" class="ui-spinner"></i><UiIcon v-else name="checkCircle" :size="19" /></div>
+                <div class="process-card-title"><h3>{{ planningLabel }}</h3><span>Research Agent</span></div>
+                <span class="step-state">{{ terminal.has(task.status) ? '已结束' : '进行中' }}</span>
+              </div>
+              <p class="process-summary">{{ terminal.has(task.status) ? '该任务没有可展示的执行活动。' : '正在分析研究问题，活动会在执行过程中实时出现。' }}</p>
+            </div>
+            <div v-for="item in activities" :key="item.id" class="process-card" :class="effectiveStatus(item.id)">
               <div class="process-card-head">
                 <div class="process-icon"><UiIcon v-if="effectiveStatus(item.id) === 'completed'" name="checkCircle" :size="19" /><i v-else-if="effectiveStatus(item.id) === 'running'" class="ui-spinner"></i><UiIcon v-else name="fileText" :size="18" /></div>
                 <div class="process-card-title"><h3>{{ item.title }}</h3><span>{{ item.agent }} · {{ stepTime(item.id) }}<template v-if="duration(item.id)"> · {{ duration(item.id) }}</template></span></div>
@@ -441,7 +487,7 @@ async function sendNote(): Promise<void> {
             </section>
 
             <section class="timeline-card">
-              <div class="section-heading"><h3>执行轨迹</h3><span>任务进度 {{ progress }}%</span></div>
+              <div class="section-heading"><h3>执行轨迹</h3><span>{{ completedCount }} 项活动已完成</span></div>
               <div v-if="loading" class="empty-line">正在同步执行轨迹…</div>
               <ol v-else-if="events.length" class="timeline-list">
                 <li v-for="event in events" :key="event.seq"><i></i><time>{{ formatTime(event.created_at) }}</time><b>{{ event.type === 'stage' ? eventLabels[String(event.payload.stage)] || '研究阶段进展' : eventLabels[event.type] || event.type }}</b><span>{{ eventDetail(event) }}</span></li>
@@ -537,17 +583,11 @@ async function sendNote(): Promise<void> {
 .progress-track { height: 4px; margin: 9px 0 6px; overflow: hidden; border-radius: 4px; background: var(--hover-2); }
 .progress-track i { display: block; height: 100%; border-radius: inherit; background: var(--green); transition: width .3s var(--ease); }
 .budget-box small { color: var(--ink-3); font-size: 9px; }
-.plan-list { list-style: none; margin: 22px 0 0; padding: 0; }
-.plan-list li { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; padding-bottom: 22px; }
-.plan-list li:not(:last-child)::before { content: ''; position: absolute; left: 11px; top: 25px; bottom: 2px; width: 1px; background: var(--line); }
-.plan-marker { z-index: 1; width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--surface); color: var(--ink-3); font-size: 9px; }
-.plan-list li.completed .plan-marker { border-color: var(--green); background: var(--green); color: var(--surface); }
-.plan-list li.running .plan-marker { border-color: var(--accent); background: var(--accent-tint); color: var(--accent-ink); }
-.plan-list li.failed .plan-marker { border-color: var(--red); color: var(--red); }
-.plan-list b { display: block; margin-top: 2px; color: var(--ink-2); font-size: 11px; font-weight: 550; }
-.plan-list .running b, .plan-list .completed b { color: var(--ink); }
-.plan-list p { margin-top: 4px; color: var(--ink-3); font-size: 9px; line-height: 1.65; }
-.plan-list small { display: inline-block; margin-top: 5px; color: var(--accent-ink); font-size: 9px; }
+.activity-focus { margin-top: 22px; padding: 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--inset); }
+.activity-focus-icon { width: 28px; height: 28px; display: grid; place-items: center; margin-bottom: 11px; border-radius: 7px; background: var(--surface); color: var(--accent-ink); }
+.activity-focus > span { display: block; color: var(--ink-3); font-size: 9px; }
+.activity-focus > b { display: block; margin-top: 5px; color: var(--ink); font-size: 11px; font-weight: 600; line-height: 1.6; }
+.activity-focus > p { margin-top: 6px; color: var(--ink-3); font-size: 9px; line-height: 1.7; }
 .plan-footer { display: flex; align-items: flex-start; gap: 7px; padding: 12px; border-radius: 8px; background: var(--green-tint); color: var(--green); font-size: 9px; line-height: 1.6; }
 .plan-footer .ui-icon { flex-shrink: 0; }
 .process-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--page); }
@@ -568,7 +608,7 @@ async function sendNote(): Promise<void> {
 .plan-update span { display: block; margin-top: 3px; color: var(--ink-2); font-size: 9px; line-height: 1.6; }
 .process-card { margin-bottom: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
 .process-card.running { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
-.process-card.pending { background: transparent; box-shadow: none; }
+.process-card.planning { border-style: dashed; background: transparent; box-shadow: none; }
 .process-card-head { display: flex; align-items: center; gap: 10px; }
 .process-icon { width: 31px; height: 31px; flex-shrink: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); color: var(--ink-3); }
 .completed .process-icon { border-color: transparent; background: var(--green-tint); color: var(--green); }
@@ -581,7 +621,7 @@ async function sendNote(): Promise<void> {
 .running .step-state { color: var(--accent-ink); }
 .failed .step-state { color: var(--red); }
 .process-summary { margin-top: 12px; color: var(--ink-2); font-size: 11px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; }
-.pending .process-summary { color: var(--ink-3); }
+.planning .process-summary { color: var(--ink-3); }
 .final-report { margin-top: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
 .final-report > p { margin-top: 13px; color: var(--ink-2); font-size: 12px; line-height: 1.95; white-space: pre-wrap; overflow-wrap: anywhere; }
 .query-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
@@ -684,11 +724,9 @@ async function sendNote(): Promise<void> {
   .plan-meta { grid-template-columns: repeat(3, 1fr); margin-top: 12px; padding: 10px; }
   .plan-meta div:last-child { grid-column: auto; }
   .budget-box, .plan-footer { display: none; }
-  .plan-list { display: flex; gap: 7px; margin-top: 14px; overflow-x: auto; padding-bottom: 3px; }
-  .plan-list li { min-width: 145px; display: block; padding: 9px; border: 1px solid var(--line); border-radius: 8px; }
-  .plan-list li:not(:last-child)::before { display: none; }
-  .plan-marker { width: 20px; height: 20px; margin-bottom: 7px; }
-  .plan-list p { display: none; }
+  .activity-focus { margin-top: 12px; padding: 11px; }
+  .activity-focus-icon { float: left; margin: 0 10px 0 0; }
+  .activity-focus > p { clear: both; padding-top: 5px; }
   .process-panel { min-height: calc(100dvh - 210px); }
   .evidence-panel { display: flex; min-height: 380px; max-height: none; }
   .research-heading { padding: 18px 15px 14px; }
